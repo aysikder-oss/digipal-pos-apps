@@ -32,6 +32,34 @@ public class PosCoreTest {
     }
 
     @Test
+    public void offlineShellCachePersistsHtmlAndApiResponsesAcrossRestarts() throws Exception {
+        File dir = Files.createTempDirectory("digipal-android-shell-").toFile();
+        try {
+            OfflineShellCache c1 = new OfflineShellCache(dir);
+            assertTrue(OfflineShellCache.isCacheablePath("/restaurant/pos"));
+            assertTrue(OfflineShellCache.isCacheablePath("/assets/index-abc123.js"));
+            assertTrue(OfflineShellCache.isCacheablePath("/api/restaurant/context"));
+            assertFalse(OfflineShellCache.isCacheablePath("/api/restaurant/locations/1/kds/stream"));
+            assertFalse(OfflineShellCache.isCacheablePath("/ws"));
+
+            c1.put("https://digipalsignage.com/restaurant/pos", "<html>POS</html>".getBytes(StandardCharsets.UTF_8), "text/html", "utf-8");
+
+            OfflineShellCache c2 = new OfflineShellCache(dir);
+            OfflineShellCache.CachedEntry entry = c2.get("https://digipalsignage.com/restaurant/pos");
+            assertNotNull(entry);
+            assertEquals("text/html", entry.mimeType);
+            assertEquals("<html>POS</html>", new String(entry.body, StandardCharsets.UTF_8));
+        } finally {
+            for (File f : dir.listFiles() != null ? dir.listFiles() : new File[0]) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            dir.delete();
+        }
+    }
+
+    @Test
     public void escPosBuildsReceiptKitchenSlipAndDrawerKick() throws Exception {
         JSONObject receipt = new JSONObject()
             .put("restaurantName", "Digipal Bistro")
