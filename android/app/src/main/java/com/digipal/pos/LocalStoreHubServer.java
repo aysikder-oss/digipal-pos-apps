@@ -141,7 +141,11 @@ package com.digipal.pos;
           }
       }
 
-      private Response jsonResponse(Response.IStatus status, String body) {
+      private static String errorJson(String msg) {
+        try { return new JSONObject().put("message", msg).toString(); } catch (Exception e) { return "{}"; }
+    }
+
+    private Response jsonResponse(Response.IStatus status, String body) {
           Response res = newFixedLengthResponse(status, "application/json; charset=utf-8", body);
           res.addHeader("Access-Control-Allow-Origin", "*");
           res.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -151,10 +155,10 @@ package com.digipal.pos;
 
       private Response verifyAuth(String pin, int reqLocId) {
           if (pin == null || !pin.equals(pairingPin)) {
-              return jsonResponse(Response.Status.UNAUTHORIZED, "{"message":"Invalid Store Hub pairing PIN"}");
+              return jsonResponse(Response.Status.UNAUTHORIZED, errorJson("Invalid Store Hub pairing PIN"));
           }
           if (reqLocId != locationId) {
-              return jsonResponse(Response.Status.FORBIDDEN, "{"message":"Location mismatch"}");
+              return jsonResponse(Response.Status.FORBIDDEN, errorJson("Location mismatch"));
           }
           return null;
       }
@@ -206,7 +210,7 @@ package com.digipal.pos;
                   out.put("snapshots", snapObj);
                   return jsonResponse(Response.Status.OK, out.toString());
               } catch (Exception e) {
-                  return jsonResponse(Response.Status.INTERNAL_ERROR, "{"message":"Snapshot error"}");
+                  return jsonResponse(Response.Status.INTERNAL_ERROR, errorJson("Snapshot error"));
               }
           }
 
@@ -224,7 +228,7 @@ package com.digipal.pos;
                   String sourceDeviceId = body.optString("sourceDeviceId", "");
                   JSONArray ops = body.optJSONArray("operations");
                   if (sourceDeviceId.isEmpty() || ops == null) {
-                      return jsonResponse(Response.Status.BAD_REQUEST, "{"message":"Invalid relay payload"}");
+                      return jsonResponse(Response.Status.BAD_REQUEST, errorJson("Invalid relay payload"));
                   }
 
                   touchPeer(sourceDeviceId, body.optString("sourceDeviceName", "POS Peer"), body.optString("sourceRole", "pos"), remoteIp);
@@ -257,11 +261,11 @@ package com.digipal.pos;
                   resp.put("hubSeq", hubSeq.get());
                   return jsonResponse(Response.Status.OK, resp.toString());
               } catch (Exception e) {
-                  return jsonResponse(Response.Status.BAD_REQUEST, "{"message":"Invalid JSON body"}");
+                  return jsonResponse(Response.Status.BAD_REQUEST, errorJson("Invalid JSON body"));
               }
           }
 
-          return jsonResponse(Response.Status.NOT_FOUND, "{"message":"Not found"}");
+          return jsonResponse(Response.Status.NOT_FOUND, errorJson("Not found"));
       }
 
       private static int parseIntSafe(String raw, int fallback) {
