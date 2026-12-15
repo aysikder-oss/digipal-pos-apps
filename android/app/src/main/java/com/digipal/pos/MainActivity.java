@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,6 +17,7 @@ import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -31,20 +33,30 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Main entry activity for Digipal POS & KDS on Android tablets, handhelds, and Android TVs.
- * Provides first-run role setup (POS Register vs Kitchen Display), full-screen WebView with
- * `window.DigipalPosBridge`, automatic NSD/mDNS local Wi-Fi failover in KDS mode, and
- * automatic cloud recovery when internet returns.
+ * Includes a persistent disk-backed OfflineShellCache so cold-booting in Airplane Mode or
+ * during week-long internet outages serves the full Digipal POS UI from local disk.
  */
 public class MainActivity extends AppCompatActivity implements PosBridge.HostProvider {
     private static final String PREFS = "digipal_pos_prefs";
     private static final String DEFAULT_SERVER_URL = "https://digipalsignage.com";
+    private static final String SPA_SHELL_KEY = "__spa_html_shell__";
 
     private SharedPreferences prefs;
     private DiskOfflineStore store;
+    private OfflineShellCache shellCache;
     private LocalKdsRelayServer localRelay;
     private NsdRelayDiscovery discovery;
     private WebView webView;
@@ -58,6 +70,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         store = new DiskOfflineStore(new File(getFilesDir(), "offline-store"));
+        shellCache = new OfflineShellCache(new File(getFilesDir(), "offline-shell-cache"));
 
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(Color.parseColor("#0F172A"));
@@ -157,6 +170,157 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         rootContainer.addView(scroll);
     }
 
+    private String getConfiguredHost() {
+        try {
+            Uri u = Uri.parse(prefs.getString("serverUrl", DEFAULT_SERVER_URL));
+            return u.getHost() != null ? u.getHost().toLowerCase() : "digipalsignage.com";
+        } catch (Exception e) {
+            return "digipalsignage.com";
+        }
+    }
+
+    /**
+     * Intercepts GET requests to the configured Digipal cloud host so the HTML shell,
+     * Vite JS/CSS/font bundles, and read-only bootstrap/menu APIs are persisted to disk
+     * when online and served seamlessly from disk when offline (Airplane Mode / outage).
+     */
+    private WebResourceResponse handleCacheableGet(WebResourceRequest request) {
+        if (request == null || !"GET".equalsIgnoreCase(request.getMethod())) return null;
+        Uri uri = request.getUrl();
+        if (uri == null) return null;
+        String host = uri.getHost();
+        if (host == null || !host.equalsIgnoreCase(getConfiguredHost())) return null;
+
+        String path = uri.getPath();
+        if (!OfflineShellCache.isCacheablePath(path)) return null;
+
+        String fullUrl = uri.toString();
+        boolean isSpaHtmlRoute = request.isForMainFrame() && !path.startsWith("/api/") && !path.startsWith("/assets/");
+
+        // Fast path: hashed Vite /assets/* bundles are immutable — serve from disk immediately if cached
+        if (OfflineShellCache.isImmutableAsset(path)) {
+            OfflineShellCache.CachedEntry cached = shellCache.get(fullUrl);
+            if (cached != null) {
+                return toWebResponse(cached);
+            }
+        }
+
+        // Network-first when online; fall back to disk cache immediately on any network error
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(fullUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(8000);
+
+            String cookies = CookieManager.getInstance().getCookie(fullUrl);
+            if (cookies != null && !cookies.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            if (reqHeaders != null) {
+                String accept = reqHeaders.get("Accept");
+                if (accept != null) conn.setRequestProperty("Accept", accept);
+                String ua = reqHeaders.get("User-Agent");
+                if (ua != null) conn.setRequestProperty("User-Agent", ua);
+            }
+
+            int status = conn.getResponseCode();
+
+            // Sync Set-Cookie headers back into WebView's CookieManager
+            Map<String, List<String>> respHeaders = conn.getHeaderFields();
+            if (respHeaders != null) {
+                for (Map.Entry<String, List<String>> entry : respHeaders.entrySet()) {
+                    if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
+                        for (String cookieVal : entry.getValue()) {
+                            CookieManager.getInstance().setCookie(fullUrl, cookieVal);
+                        }
+                    }
+                }
+            }
+
+            InputStream stream = status >= 200 && status < 400 ? conn.getInputStream() : conn.getErrorStream();
+            byte[] body = stream != null ? readStream(stream) : new byte[0];
+            String contentType = conn.getContentType();
+            String mime = parseMime(contentType, path);
+            String encoding = parseEncoding(contentType);
+
+            if (status == 200 && body.length > 0) {
+                shellCache.put(fullUrl, body, mime, encoding);
+                if (isSpaHtmlRoute && mime.contains("text/html")) {
+                    shellCache.put(SPA_SHELL_KEY, body, mime, encoding);
+                }
+            }
+
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache");
+            return new WebResourceResponse(mime, encoding, status, status == 200 ? "OK" : "HTTP " + status, headers, new ByteArrayInputStream(body));
+        } catch (Exception offlineErr) {
+            // Device is offline (Airplane Mode or internet outage) — serve from permanent disk cache!
+            OfflineShellCache.CachedEntry cached = shellCache.get(fullUrl);
+            if (cached == null && isSpaHtmlRoute) {
+                cached = shellCache.get(SPA_SHELL_KEY);
+            }
+            if (cached != null) {
+                return toWebResponse(cached);
+            }
+            return null;
+        }
+    }
+
+    private WebResourceResponse toWebResponse(OfflineShellCache.CachedEntry entry) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("X-Digipal-Offline-Cache", "HIT");
+        return new WebResourceResponse(
+            entry.mimeType,
+            entry.encoding,
+            200,
+            "OK",
+            headers,
+            new ByteArrayInputStream(entry.body)
+        );
+    }
+
+    private static byte[] readStream(InputStream in) throws Exception {
+        try (InputStream s = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = s.read(buf)) >= 0) {
+                if (n > 0) out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static String parseMime(String contentType, String path) {
+        if (contentType != null && !contentType.isEmpty()) {
+            int semi = contentType.indexOf(';');
+            return (semi > 0 ? contentType.substring(0, semi) : contentType).trim();
+        }
+        if (path != null) {
+            if (path.endsWith(".js") || path.endsWith(".mjs")) return "application/javascript";
+            if (path.endsWith(".css")) return "text/css";
+            if (path.endsWith(".json")) return "application/json";
+            if (path.endsWith(".svg")) return "image/svg+xml";
+            if (path.endsWith(".png")) return "image/png";
+            if (path.endsWith(".woff2")) return "font/woff2";
+        }
+        return "text/html";
+    }
+
+    private static String parseEncoding(String contentType) {
+        if (contentType != null) {
+            String lower = contentType.toLowerCase();
+            int idx = lower.indexOf("charset=");
+            if (idx >= 0) {
+                String cs = contentType.substring(idx + 8).trim();
+                int semi = cs.indexOf(';');
+                return (semi > 0 ? cs.substring(0, semi) : cs).trim();
+            }
+        }
+        return "utf-8";
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void launchConfiguredRole() {
         stopLocalServices();
@@ -192,6 +356,13 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         webView.addJavascriptInterface(new PosBridge(store, this), "__DigipalAndroidNative");
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse cachedOrLive = handleCacheableGet(request);
+                if (cachedOrLive != null) return cachedOrLive;
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 view.evaluateJavascript(PosBridge.JS_BRIDGE_SHIM, null);
             }
@@ -203,14 +374,20 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame() && "kds".equals(getRole())) {
-                    switchKdsToLocalWifiFallback();
+                if (request != null && request.isForMainFrame()) {
+                    if ("kds".equals(getRole())) {
+                        switchKdsToLocalWifiFallback();
+                    } else {
+                        String html = "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center'>" +
+                            "<div style='max-width:420px'><h2>Offline Setup Required</h2><p style='color:#94a3b8'>Connect to Wi-Fi once and open Digipal POS so your app shell and menu can be saved for offline use.</p>" +
+                            "<button onclick='location.reload()' style='padding:12px 24px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;font-size:15px'>Retry</button></div></body></html>";
+                        view.loadDataWithBaseURL(getCloudTargetUrl(), html, "text/html", StandardCharsets.UTF_8.name(), null);
+                    }
                 }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                // Prevent Android OS from silently killing the Activity on WebView renderer crash
                 mainHandler.post(MainActivity.this::launchConfiguredRole);
                 return true;
             }
@@ -219,7 +396,6 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         rootContainer.addView(webView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Discreet long-press settings trigger in top-right corner
         View settingsDot = new View(this);
         settingsDot.setBackgroundColor(Color.parseColor("#33FFFFFF"));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(40, 40, Gravity.TOP | Gravity.END);
@@ -251,7 +427,6 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
-                // When internet returns on a KDS screen running local fallback, smoothly return to cloud KDS
                 if (currentlyOnLocalFallback && "kds".equals(getRole())) {
                     mainHandler.postDelayed(() -> {
                         currentlyOnLocalFallback = false;
