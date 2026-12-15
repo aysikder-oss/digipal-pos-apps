@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Digipal POS — Device Setup</title>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;padding:24px}
+    .panel{width:100%;max-width:560px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.4)}
+    h1{margin:0 0 6px;font-size:22px}
+    p.sub{margin:0 0 20px;color:#94a3b8;font-size:13.5px}
+    .roles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}
+    .role{border:2px solid #334155;background:#0f172a;border-radius:12px;padding:14px;cursor:pointer;text-align:left;color:#f8fafc}
+    .role.active{border-color:#2563eb;background:#172554}
+    .role strong{display:block;font-size:15px;margin-bottom:4px}
+    .role span{font-size:12px;color:#94a3b8;line-height:1.4}
+    label{display:block;font-size:12px;font-weight:600;color:#cbd5e1;margin:12px 0 4px}
+    input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:14px}
+    .row{display:grid;grid-template-columns:2fr 1fr;gap:10px}
+    .relay-info{margin-top:14px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;font-size:12px;color:#94a3b8}
+    button.save{margin-top:20px;width:100%;padding:12px;border:none;border-radius:10px;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+    button.save:hover{background:#1d4ed8}
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Digipal POS for Windows</h1>
+    <p class="sub">Choose how this Windows device will be used. Press Ctrl+Shift+S anytime to return here.</p>
+
+    <div class="roles">
+      <button type="button" class="role active" id="role-pos">
+        <strong>POS Register</strong>
+        <span>Runs the unified POS (Restaurant, Retail, Quick-Service, Charity, Supermarket) with disk-backed offline mode and local Wi-Fi KDS relay.</span>
+      </button>
+      <button type="button" class="role" id="role-kds">
+        <strong>Kitchen Display (KDS)</strong>
+        <span>Shows live kitchen tickets and automatically fails over to your counter POS over local Wi-Fi when internet drops.</span>
+      </button>
+    </div>
+
+    <label for="serverUrl">Digipal Cloud URL</label>
+    <input id="serverUrl" type="url" value="https://digipalsignage.com" />
+
+    <div class="row">
+      <div>
+        <label for="printerHost">Thermal Printer LAN IP (optional)</label>
+        <input id="printerHost" type="text" placeholder="e.g. 192.168.1.90" />
+      </div>
+      <div>
+        <label for="printerPort">Port</label>
+        <input id="printerPort" type="number" value="9100" />
+      </div>
+    </div>
+
+    <label for="usbPrinterName">USB / Windows Printer Name (optional fallback)</label>
+    <input id="usbPrinterName" type="text" placeholder="e.g. EPSON TM-T88V" />
+
+    <div class="relay-info" id="relayInfo">Local Wi-Fi KDS Relay starts automatically in POS Register mode (port 4123).</div>
+
+    <button type="button" class="save" id="saveBtn">Launch Digipal POS</button>
+  </div>
+
+  <script>
+    let selectedRole = "pos";
+    const posBtn = document.getElementById("role-pos");
+    const kdsBtn = document.getElementById("role-kds");
+    const serverUrl = document.getElementById("serverUrl");
+    const printerHost = document.getElementById("printerHost");
+    const printerPort = document.getElementById("printerPort");
+    const usbPrinterName = document.getElementById("usbPrinterName");
+    const relayInfo = document.getElementById("relayInfo");
+    const saveBtn = document.getElementById("saveBtn");
+
+    function setRole(role) {
+      selectedRole = role;
+      posBtn.classList.toggle("active", role === "pos");
+      kdsBtn.classList.toggle("active", role === "kds");
+      saveBtn.textContent = role === "kds" ? "Launch Kitchen Display (KDS)" : "Launch Digipal POS";
+    }
+    posBtn.addEventListener("click", () => setRole("pos"));
+    kdsBtn.addEventListener("click", () => setRole("kds"));
+
+    if (window.DigipalSetup) {
+      window.DigipalSetup.getConfig().then((cfg) => {
+        if (!cfg) return;
+        setRole(cfg.role === "kds" ? "kds" : "pos");
+        if (cfg.serverUrl) serverUrl.value = cfg.serverUrl;
+        if (cfg.printerHost) printerHost.value = cfg.printerHost;
+        if (cfg.printerPort) printerPort.value = cfg.printerPort;
+        if (cfg.usbPrinterName) usbPrinterName.value = cfg.usbPrinterName;
+        if (cfg.relayStatus && cfg.relayStatus.active) {
+          relayInfo.textContent = "Local Wi-Fi KDS Relay active at http://" + cfg.relayStatus.host + ":" + cfg.relayStatus.port + "/kds (" + (cfg.relayStatus.connectedPeers || 0) + " KDS screen(s) connected)";
+        }
+      });
+    }
+
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      await window.DigipalSetup.saveConfig({
+        role: selectedRole,
+        serverUrl: serverUrl.value.trim() || "https://digipalsignage.com",
+        printerHost: printerHost.value.trim(),
+        printerPort: Number(printerPort.value) || 9100,
+        usbPrinterName: usbPrinterName.value.trim(),
+      });
+    });
+  </script>
+</body>
+</html>
