@@ -1,36 +1,48 @@
 plugins {
-    id 'com.android.application'
-}
-
-android {
-    namespace 'com.digipal.pos'
-    compileSdk 35
-
-    defaultConfig {
-        applicationId "com.digipal.pos"
-        minSdk 24
-        targetSdk 35
-        versionCode 3
-        versionName "1.1.0"
+      id 'com.android.application'
     }
 
-    buildTypes {
-        release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
+    android {
+      namespace 'com.digipal.pos'
+      compileSdk 35
+
+      defaultConfig {
+          applicationId "com.digipal.pos"
+          minSdk 24
+          targetSdk 34
+          versionCode 4
+          versionName "1.1.1"
+      }
+
+      signingConfigs {
+          debug {
+              enableV1Signing = true
+              enableV2Signing = true
+          }
+      }
+
+      buildTypes {
+          debug {
+              signingConfig signingConfigs.debug
+          }
+          release {
+              signingConfig signingConfigs.debug
+              minifyEnabled false
+              proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+          }
+      }
+
+      compileOptions {
+          sourceCompatibility JavaVersion.VERSION_17
+          targetCompatibility JavaVersion.VERSION_17
+      }
     }
 
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+    dependencies {
+      implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+      implementation 'androidx.appcompat:appcompat:1.7.0'
+      implementation 'org.nanohttpd:nanohttpd:2.3.1'
+      testImplementation 'junit:junit:4.13.2'
+      testImplementation 'org.json:json:20240303'
     }
-}
-
-dependencies {
-    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'org.nanohttpd:nanohttpd:2.3.1'
-    testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.json:json:20240303'
-}
+    
