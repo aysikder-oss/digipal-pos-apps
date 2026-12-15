@@ -1,9 +1,10 @@
 "use strict";
 
 const path = require("node:path");
-const { app, BrowserWindow, ipcMain, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, net, session } = require("electron");
 const WebSocket = require("ws");
 const { DiskOfflineStore } = require("./store");
+const { OfflineShellCache, SPA_SHELL_KEY } = require("./shellCache");
 const { LocalWifiKdsRelay } = require("./relayServer");
 const {
   buildEscPosReceipt,
@@ -17,6 +18,7 @@ const DEFAULT_RELAY_PORT = 4123;
 
 let mainWindow = null;
 let store = null;
+let shellCache = null;
 let relay = null;
 let discoveredRelay = null;
 let kdsWs = null;
@@ -34,6 +36,77 @@ function getConfig() {
       usbPrinterName: "",
     }
   );
+}
+
+function getConfiguredHost() {
+  try {
+    const u = new URL(getConfig().serverUrl || DEFAULT_SERVER_URL);
+    return u.host.toLowerCase();
+  } catch {
+    return "digipalsignage.com";
+  }
+}
+
+/**
+ * Intercepts HTTPS GET requests to the Digipal cloud host so the HTML shell,
+ * Vite JS/CSS/font bundles, and read-only bootstrap/menu GET APIs are saved
+ * permanently on disk and served automatically when Windows boots offline.
+ */
+function installOfflineShellProtocol() {
+  session.defaultSession.protocol.handle("https", async (request) => {
+    const urlObj = new URL(request.url);
+    const isTargetHost = urlObj.host.toLowerCase() === getConfiguredHost();
+    if (request.method !== "GET" || !isTargetHost || !OfflineShellCache.isCacheablePath(urlObj.pathname)) {
+      return net.fetch(request, { bypassCustomProtocolHandlers: true });
+    }
+
+    const isSpaHtml =
+      request.mode === "navigate" &&
+      !urlObj.pathname.startsWith("/api/") &&
+      !urlObj.pathname.startsWith("/assets/");
+
+    if (OfflineShellCache.isImmutableAsset(urlObj.pathname)) {
+      const cached = shellCache.get(request.url);
+      if (cached) {
+        return new Response(cached.body, {
+          status: 200,
+          headers: { "Content-Type": cached.contentType, "X-Digipal-Offline-Cache": "HIT" },
+        });
+      }
+    }
+
+    try {
+      const liveRes = await net.fetch(request, { bypassCustomProtocolHandlers: true });
+      const contentType = liveRes.headers.get("content-type") || "application/octet-stream";
+      if (liveRes.status === 200) {
+        const buf = Buffer.from(await liveRes.arrayBuffer());
+        if (buf.length > 0) {
+          shellCache.put(request.url, buf, contentType);
+          if (isSpaHtml && contentType.includes("text/html")) {
+            shellCache.put(SPA_SHELL_KEY, buf, contentType);
+          }
+        }
+        const headers = new Headers(liveRes.headers);
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+        return new Response(buf, { status: liveRes.status, statusText: liveRes.statusText, headers });
+      }
+      return liveRes;
+    } catch {
+      let cached = shellCache.get(request.url);
+      if (!cached && isSpaHtml) cached = shellCache.get(SPA_SHELL_KEY);
+      if (cached) {
+        return new Response(cached.body, {
+          status: 200,
+          headers: { "Content-Type": cached.contentType, "X-Digipal-Offline-Cache": "HIT" },
+        });
+      }
+      return new Response("Offline — connect to internet once to cache Digipal POS.", {
+        status: 503,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+  });
 }
 
 async function silentPrintHtml(html, deviceName) {
@@ -126,7 +199,6 @@ async function loadRolePage(cfg) {
   try {
     await mainWindow.loadURL(targetUrl);
   } catch {
-    // If PC booted with zero internet, load local setup/offline page so staff can retry or use local KDS
     if (cfg.role === "kds" && discoveredRelay) {
       await mainWindow.loadURL(`http://${discoveredRelay.host}:${discoveredRelay.port}/kds`);
     } else {
@@ -249,6 +321,9 @@ function buildAppMenu() {
 
 app.whenReady().then(async () => {
   store = new DiskOfflineStore(path.join(app.getPath("userData"), "offline-store"));
+  shellCache = new OfflineShellCache(path.join(app.getPath("userData"), "offline-shell-cache"));
+  installOfflineShellProtocol();
+
   const cfg = getConfig();
   process.env.DIGIPAL_POS_ROLE = cfg.role === "kds" ? "kds" : "pos";
   process.env.DIGIPAL_POS_VERSION = app.getVersion();
