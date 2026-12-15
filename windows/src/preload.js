@@ -3,6 +3,13 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const kdsListeners = new Set();
+    const storeHubListeners = new Set();
+
+    ipcRenderer.on("digipal:store-hub-event", (_event, payload) => {
+    for (const cb of storeHubListeners) {
+      try { cb(payload); } catch {}
+    }
+    });
 
 ipcRenderer.on("digipal:kds-event", (_event, payload) => {
   for (const cb of kdsListeners) {
@@ -38,7 +45,18 @@ contextBridge.exposeInMainWorld("DigipalPosBridge", {
   printReceipt: (payload) => ipcRenderer.invoke("digipal:print-receipt", payload),
   printKitchenSlip: (payload) => ipcRenderer.invoke("digipal:print-kitchen", payload),
   openCashDrawer: () => ipcRenderer.invoke("digipal:open-drawer"),
-});
+
+    startStoreHub: (opts) => ipcRenderer.invoke("digipal:store-hub-start", opts),
+    stopStoreHub: () => ipcRenderer.invoke("digipal:store-hub-stop"),
+    getStoreHubStatus: () => ipcRenderer.invoke("digipal:store-hub-status"),
+    publishStoreHubSnapshot: (locationId, key, valueJson) =>
+      ipcRenderer.invoke("digipal:store-hub-publish-snapshot", { locationId, key, valueJson }),
+    onStoreHubEvent: (cb) => {
+      if (typeof cb !== "function") return () => {};
+      storeHubListeners.add(cb);
+      return () => { storeHubListeners.delete(cb); };
+    },
+    });
 
 // Setup screen helper (used only by local setup.html)
 contextBridge.exposeInMainWorld("DigipalSetup", {

@@ -6,6 +6,7 @@ const WebSocket = require("ws");
 const { DiskOfflineStore } = require("./store");
 const { OfflineShellCache, SPA_SHELL_KEY } = require("./shellCache");
 const { LocalWifiKdsRelay } = require("./relayServer");
+const { LocalStoreHubServer, DEFAULT_STORE_HUB_PORT } = require("./storeHubServer");
 const {
   buildEscPosReceipt,
   buildEscPosKitchenSlip,
@@ -20,6 +21,7 @@ let mainWindow = null;
 let store = null;
 let shellCache = null;
 let relay = null;
+let storeHub = null;
 let discoveredRelay = null;
 let kdsWs = null;
 let kdsBonjour = null;
@@ -132,7 +134,14 @@ function sendKdsEventToRenderer(event) {
   }
 }
 
+function sendStoreHubEventToRenderer(event) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("digipal:store-hub-event", event);
+  }
+}
+
 async function startPosRelay(cfg) {
+  if (storeHub) await storeHub.stop();
   if (relay) await relay.stop();
   relay = new LocalWifiKdsRelay({
     store,
@@ -291,7 +300,51 @@ function registerIpc() {
     return false;
   });
 
-  ipcMain.handle("digipal:open-drawer", async () => {
+  ipcMain.handle("digipal:store-hub-start", async (_e, opts) => {
+      const locationId = Number(opts && opts.locationId) || 0;
+      const pairingPin = String((opts && opts.pairingPin) || "");
+      const port = Number((opts && opts.port) || DEFAULT_STORE_HUB_PORT);
+      if (storeHub) {
+        await storeHub.stop();
+        storeHub = null;
+      }
+      storeHub = new LocalStoreHubServer({
+        locationId,
+        pairingPin,
+        port,
+        onEvent: (ev) => sendStoreHubEventToRenderer(ev),
+      });
+      return await storeHub.start();
+    });
+
+    ipcMain.handle("digipal:store-hub-stop", async () => {
+      if (!storeHub) return true;
+      const s = storeHub;
+      storeHub = null;
+      return await s.stop();
+    });
+
+    ipcMain.handle("digipal:store-hub-status", () => {
+      if (storeHub) return storeHub.getStatus();
+      return {
+        active: false,
+        role: "standalone",
+        locationId: null,
+        hubUrl: null,
+        pairingPin: null,
+        connectedPeers: [],
+        pendingCloudOps: 0,
+        reachable: false,
+        nativeHostSupported: true,
+        hubSeq: 0,
+      };
+    });
+
+    ipcMain.handle("digipal:store-hub-publish-snapshot", (_e, { locationId, key, valueJson }) => {
+      if (storeHub) storeHub.publishSnapshot(locationId, key, valueJson);
+    });
+
+    ipcMain.handle("digipal:open-drawer", async () => {
     const cfg = getConfig();
     if (cfg.printerHost) {
       return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buildCashDrawerKick());

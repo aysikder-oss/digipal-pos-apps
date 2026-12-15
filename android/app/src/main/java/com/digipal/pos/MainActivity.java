@@ -58,6 +58,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     private DiskOfflineStore store;
     private OfflineShellCache shellCache;
     private LocalKdsRelayServer localRelay;
+    private LocalStoreHubServer storeHub;
     private NsdRelayDiscovery discovery;
     private WebView webView;
     private FrameLayout rootContainer;
@@ -88,6 +89,40 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     @Override public int getPrinterPort() { return prefs.getInt("printerPort", 9100); }
     @Override public LocalKdsRelayServer getLocalRelay() { return localRelay; }
     @Override public NsdRelayDiscovery getDiscovery() { return discovery; }
+
+      @Override
+      public synchronized String startStoreHub(int locationId, String pairingPin, int port) {
+          stopStoreHub();
+          int targetPort = port >= 1024 && port <= 65535 ? port : LocalStoreHubServer.DEFAULT_PORT;
+          storeHub = new LocalStoreHubServer(locationId, pairingPin, targetPort, this::emitStoreHubEventToWebView);
+          try {
+              storeHub.start();
+          } catch (Exception ignored) {
+          }
+          return storeHub.getStatusJson().toString();
+      }
+
+      @Override
+      public synchronized boolean stopStoreHub() {
+          if (storeHub != null) {
+              try { storeHub.stop(); } catch (Exception ignored) {}
+              storeHub = null;
+          }
+          return true;
+      }
+
+      @Override
+      public synchronized String getStoreHubStatusJson() {
+          if (storeHub != null) return storeHub.getStatusJson().toString();
+          return "{\"active\":false,\"role\":\"standalone\",\"locationId\":null,\"hubUrl\":null,\"pairingPin\":null,\"connectedPeers\":[],\"pendingCloudOps\":0,\"reachable\":false,\"nativeHostSupported\":true,\"hubSeq\":0}";
+      }
+
+      @Override
+      public synchronized void publishStoreHubSnapshot(int locationId, String key, String valueJson) {
+          if (storeHub != null) {
+              storeHub.publishSnapshot(locationId, key, valueJson);
+          }
+      }
 
     private void showSetupScreen() {
         stopLocalServices();
@@ -441,7 +476,15 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         }
     }
 
-    private void emitKdsEventToWebView(JSONObject event) {
+    private void emitStoreHubEventToWebView(JSONObject event) {
+          if (webView == null) return;
+          final String js = "window.__digipalEmitStoreHubEvent && window.__digipalEmitStoreHubEvent(" + event.toString() + ");";
+          mainHandler.post(() -> {
+              if (webView != null) webView.evaluateJavascript(js, null);
+          });
+      }
+
+      private void emitKdsEventToWebView(JSONObject event) {
         if (webView == null) return;
         final String js = "window.__digipalEmitKdsEvent && window.__digipalEmitKdsEvent(" + event.toString() + ");";
         mainHandler.post(() -> {
@@ -457,6 +500,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
             } catch (Exception ignored) {}
             networkCallback = null;
         }
+        stopStoreHub();
         if (localRelay != null) {
             localRelay.stopWithNsd();
             localRelay = null;
