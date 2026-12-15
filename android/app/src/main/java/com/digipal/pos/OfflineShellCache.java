@@ -38,10 +38,19 @@ public class OfflineShellCache {
 
     public static boolean isCacheablePath(String path) {
         if (path == null) return false;
-        // Never cache live streaming/WebSocket endpoints
-        if (path.contains("/stream") || path.startsWith("/ws")) return false;
-        // Static Vite assets, icons, fonts, and SPA HTML routes
-        if (path.equals("/") || path.startsWith("/restaurant") || path.startsWith("/assets/") || path.startsWith("/favicon")) {
+        // Never cache live streaming/WebSocket or live cloud health probe endpoints
+        if (path.contains("/stream") || path.startsWith("/ws") || path.equals("/api/health")) return false;
+        // Static Vite assets, icons, fonts, images, and SPA HTML routes
+        if (path.equals("/")
+            || path.startsWith("/restaurant")
+            || path.startsWith("/customer")
+            || path.startsWith("/login")
+            || path.startsWith("/assets/")
+            || path.startsWith("/favicon")
+            || path.startsWith("/manifest")
+            || path.startsWith("/images/")
+            || path.startsWith("/icons/")
+            || path.startsWith("/fonts/")) {
             return true;
         }
         // Read-only bootstrap & menu GET endpoints needed to cold-boot POS/KDS offline
@@ -49,6 +58,12 @@ public class OfflineShellCache {
             return true;
         }
         return false;
+    }
+
+    public static String normalizeHost(String host) {
+        if (host == null) return "";
+        String h = host.trim().toLowerCase();
+        return h.startsWith("www.") ? h.substring(4) : h;
     }
 
     public static boolean isImmutableAsset(String path) {

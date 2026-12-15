@@ -12,10 +12,14 @@ test("OfflineShellCache persists HTML and API responses across Windows restarts"
   try {
     const c1 = new OfflineShellCache(dir);
     assert.equal(OfflineShellCache.isCacheablePath("/restaurant/pos"), true);
+    assert.equal(OfflineShellCache.isCacheablePath("/customer"), true);
     assert.equal(OfflineShellCache.isCacheablePath("/assets/app-123.js"), true);
     assert.equal(OfflineShellCache.isCacheablePath("/api/restaurant/context"), true);
+    assert.equal(OfflineShellCache.isCacheablePath("/api/health"), false);
     assert.equal(OfflineShellCache.isCacheablePath("/api/restaurant/locations/1/kds/stream"), false);
     assert.equal(OfflineShellCache.isCacheablePath("/ws"), false);
+    assert.equal(OfflineShellCache.normalizeHost("www.DigipalSignage.com"), "digipalsignage.com");
+    assert.equal(OfflineShellCache.normalizeHost("digipalsignage.com"), "digipalsignage.com");
 
     c1.put("https://digipalsignage.com/restaurant/pos", Buffer.from("<html>POS</html>"), "text/html; charset=utf-8");
 

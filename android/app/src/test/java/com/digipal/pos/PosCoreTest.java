@@ -37,10 +37,14 @@ public class PosCoreTest {
         try {
             OfflineShellCache c1 = new OfflineShellCache(dir);
             assertTrue(OfflineShellCache.isCacheablePath("/restaurant/pos"));
+            assertTrue(OfflineShellCache.isCacheablePath("/customer"));
             assertTrue(OfflineShellCache.isCacheablePath("/assets/index-abc123.js"));
             assertTrue(OfflineShellCache.isCacheablePath("/api/restaurant/context"));
+            assertFalse(OfflineShellCache.isCacheablePath("/api/health"));
             assertFalse(OfflineShellCache.isCacheablePath("/api/restaurant/locations/1/kds/stream"));
             assertFalse(OfflineShellCache.isCacheablePath("/ws"));
+            assertEquals("digipalsignage.com", OfflineShellCache.normalizeHost("www.DigipalSignage.com"));
+            assertEquals("digipalsignage.com", OfflineShellCache.normalizeHost("digipalsignage.com"));
 
             c1.put("https://digipalsignage.com/restaurant/pos", "<html>POS</html>".getBytes(StandardCharsets.UTF_8), "text/html", "utf-8");
 

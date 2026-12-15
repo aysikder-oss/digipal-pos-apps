@@ -19,17 +19,29 @@ class OfflineShellCache {
 
   static isCacheablePath(pathname) {
     if (!pathname) return false;
-    if (pathname.includes("/stream") || pathname.startsWith("/ws")) return false;
+    if (pathname.includes("/stream") || pathname.startsWith("/ws") || pathname === "/api/health") return false;
     if (
       pathname === "/" ||
       pathname.startsWith("/restaurant") ||
+      pathname.startsWith("/customer") ||
+      pathname.startsWith("/login") ||
       pathname.startsWith("/assets/") ||
-      pathname.startsWith("/favicon")
+      pathname.startsWith("/favicon") ||
+      pathname.startsWith("/manifest") ||
+      pathname.startsWith("/images/") ||
+      pathname.startsWith("/icons/") ||
+      pathname.startsWith("/fonts/")
     ) {
       return true;
     }
     if (pathname.startsWith("/api/")) return true;
     return false;
+  }
+
+  static normalizeHost(host) {
+    if (!host) return "";
+    const h = String(host).trim().toLowerCase();
+    return h.startsWith("www.") ? h.slice(4) : h;
   }
 
   static isImmutableAsset(pathname) {

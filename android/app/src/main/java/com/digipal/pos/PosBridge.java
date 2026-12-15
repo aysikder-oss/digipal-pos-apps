@@ -42,7 +42,7 @@ package com.digipal.pos;
 
       @JavascriptInterface
       public String getVersion() {
-          return "1.1.0";
+          return "1.1.2";
       }
 
       @JavascriptInterface

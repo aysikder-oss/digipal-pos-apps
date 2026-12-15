@@ -43,11 +43,13 @@ function getConfig() {
 function getConfiguredHost() {
   try {
     const u = new URL(getConfig().serverUrl || DEFAULT_SERVER_URL);
-    return u.host.toLowerCase();
+    return OfflineShellCache.normalizeHost(u.host);
   } catch {
     return "digipalsignage.com";
   }
 }
+
+let offlineFastPathUntilMs = 0;
 
 /**
  * Intercepts HTTPS GET requests to the Digipal cloud host so the HTML shell,
@@ -57,7 +59,7 @@ function getConfiguredHost() {
 function installOfflineShellProtocol() {
   session.defaultSession.protocol.handle("https", async (request) => {
     const urlObj = new URL(request.url);
-    const isTargetHost = urlObj.host.toLowerCase() === getConfiguredHost();
+    const isTargetHost = OfflineShellCache.normalizeHost(urlObj.host) === getConfiguredHost();
     if (request.method !== "GET" || !isTargetHost || !OfflineShellCache.isCacheablePath(urlObj.pathname)) {
       return net.fetch(request, { bypassCustomProtocolHandlers: true });
     }
@@ -66,6 +68,27 @@ function installOfflineShellProtocol() {
       request.mode === "navigate" &&
       !urlObj.pathname.startsWith("/api/") &&
       !urlObj.pathname.startsWith("/assets/");
+
+    const serveFromCache = () => {
+      let cached = shellCache.get(request.url);
+      if (!cached && isSpaHtml) cached = shellCache.get(SPA_SHELL_KEY);
+      if (cached) {
+        return new Response(cached.body, {
+          status: 200,
+          headers: { "Content-Type": cached.contentType, "X-Digipal-Offline-Cache": "HIT" },
+        });
+      }
+      if (urlObj.pathname.startsWith("/api/")) {
+        return new Response(JSON.stringify({ error: "Offline" }), {
+          status: 503,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      return new Response("Offline — connect to internet once to cache Digipal POS.", {
+        status: 503,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    };
 
     if (OfflineShellCache.isImmutableAsset(urlObj.pathname)) {
       const cached = shellCache.get(request.url);
@@ -77,8 +100,16 @@ function installOfflineShellProtocol() {
       }
     }
 
+    if (Date.now() < offlineFastPathUntilMs) {
+      return serveFromCache();
+    }
+
     try {
-      const liveRes = await net.fetch(request, { bypassCustomProtocolHandlers: true });
+      const liveRes = await net.fetch(request, {
+        bypassCustomProtocolHandlers: true,
+        signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined,
+      });
+      offlineFastPathUntilMs = 0;
       const contentType = liveRes.headers.get("content-type") || "application/octet-stream";
       if (liveRes.status === 200) {
         const buf = Buffer.from(await liveRes.arrayBuffer());
@@ -95,18 +126,8 @@ function installOfflineShellProtocol() {
       }
       return liveRes;
     } catch {
-      let cached = shellCache.get(request.url);
-      if (!cached && isSpaHtml) cached = shellCache.get(SPA_SHELL_KEY);
-      if (cached) {
-        return new Response(cached.body, {
-          status: 200,
-          headers: { "Content-Type": cached.contentType, "X-Digipal-Offline-Cache": "HIT" },
-        });
-      }
-      return new Response("Offline — connect to internet once to cache Digipal POS.", {
-        status: 503,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-      });
+      offlineFastPathUntilMs = Date.now() + 10_000;
+      return serveFromCache();
     }
   });
 }

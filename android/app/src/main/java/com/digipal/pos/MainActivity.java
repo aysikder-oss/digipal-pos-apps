@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -65,6 +66,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean currentlyOnLocalFallback = false;
+    private volatile long offlineFastPathUntilMs = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -208,10 +210,42 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     private String getConfiguredHost() {
         try {
             Uri u = Uri.parse(prefs.getString("serverUrl", DEFAULT_SERVER_URL));
-            return u.getHost() != null ? u.getHost().toLowerCase() : "digipalsignage.com";
+            return OfflineShellCache.normalizeHost(u.getHost() != null ? u.getHost() : "digipalsignage.com");
         } catch (Exception e) {
             return "digipalsignage.com";
         }
+    }
+
+    private boolean isDeviceOfflineFast() {
+        if (System.currentTimeMillis() < offlineFastPathUntilMs) return true;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return true;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return true;
+            return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private WebResourceResponse serveFromCacheOrOfflineError(String fullUrl, String path, boolean isSpaHtmlRoute) {
+        OfflineShellCache.CachedEntry cached = shellCache.get(fullUrl);
+        if (cached == null && isSpaHtmlRoute) {
+            cached = shellCache.get(SPA_SHELL_KEY);
+        }
+        if (cached != null) {
+            return toWebResponse(cached);
+        }
+        if (path != null && path.startsWith("/api/")) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            byte[] body = "{\"error\":\"Offline\"}".getBytes(StandardCharsets.UTF_8);
+            return new WebResourceResponse("application/json", "utf-8", 503, "Service Unavailable", headers, new ByteArrayInputStream(body));
+        }
+        return null;
     }
 
     /**
@@ -223,8 +257,8 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         if (request == null || !"GET".equalsIgnoreCase(request.getMethod())) return null;
         Uri uri = request.getUrl();
         if (uri == null) return null;
-        String host = uri.getHost();
-        if (host == null || !host.equalsIgnoreCase(getConfiguredHost())) return null;
+        String host = OfflineShellCache.normalizeHost(uri.getHost());
+        if (host.isEmpty() || !host.equals(getConfiguredHost())) return null;
 
         String path = uri.getPath();
         if (!OfflineShellCache.isCacheablePath(path)) return null;
@@ -232,7 +266,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         String fullUrl = uri.toString();
         boolean isSpaHtmlRoute = request.isForMainFrame() && !path.startsWith("/api/") && !path.startsWith("/assets/");
 
-        // Fast path: hashed Vite /assets/* bundles are immutable — serve from disk immediately if cached
+        // Fast path 1: hashed Vite /assets/* bundles are immutable — serve from disk immediately if cached
         if (OfflineShellCache.isImmutableAsset(path)) {
             OfflineShellCache.CachedEntry cached = shellCache.get(fullUrl);
             if (cached != null) {
@@ -240,13 +274,18 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
             }
         }
 
+        // Fast path 2: when Airplane Mode / no network / recent outage, serve straight from disk in <5ms
+        if (isDeviceOfflineFast()) {
+            return serveFromCacheOrOfflineError(fullUrl, path, isSpaHtmlRoute);
+        }
+
         // Network-first when online; fall back to disk cache immediately on any network error
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(fullUrl).openConnection();
             conn.setRequestMethod("GET");
             conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(4500);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(6000);
 
             String cookies = CookieManager.getInstance().getCookie(fullUrl);
             if (cookies != null && !cookies.isEmpty()) {
@@ -261,17 +300,23 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
             }
 
             int status = conn.getResponseCode();
+            offlineFastPathUntilMs = 0L;
 
-            // Sync Set-Cookie headers back into WebView's CookieManager
+            // Sync Set-Cookie headers back into WebView's CookieManager and flush to disk
             Map<String, List<String>> respHeaders = conn.getHeaderFields();
+            boolean cookieUpdated = false;
             if (respHeaders != null) {
                 for (Map.Entry<String, List<String>> entry : respHeaders.entrySet()) {
                     if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
                         for (String cookieVal : entry.getValue()) {
                             CookieManager.getInstance().setCookie(fullUrl, cookieVal);
+                            cookieUpdated = true;
                         }
                     }
                 }
+            }
+            if (cookieUpdated) {
+                CookieManager.getInstance().flush();
             }
 
             InputStream stream = status >= 200 && status < 400 ? conn.getInputStream() : conn.getErrorStream();
@@ -291,15 +336,9 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
             headers.put("Cache-Control", "no-cache");
             return new WebResourceResponse(mime, encoding, status, status == 200 ? "OK" : "HTTP " + status, headers, new ByteArrayInputStream(body));
         } catch (Exception offlineErr) {
-            // Device is offline (Airplane Mode or internet outage) — serve from permanent disk cache!
-            OfflineShellCache.CachedEntry cached = shellCache.get(fullUrl);
-            if (cached == null && isSpaHtmlRoute) {
-                cached = shellCache.get(SPA_SHELL_KEY);
-            }
-            if (cached != null) {
-                return toWebResponse(cached);
-            }
-            return null;
+            // Trip 10-second fast-fail circuit breaker so subsequent resources load instantly from disk
+            offlineFastPathUntilMs = System.currentTimeMillis() + 10_000L;
+            return serveFromCacheOrOfflineError(fullUrl, path, isSpaHtmlRoute);
         }
     }
 
@@ -462,6 +501,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
+                offlineFastPathUntilMs = 0L;
                 if (currentlyOnLocalFallback && "kds".equals(getRole())) {
                     mainHandler.postDelayed(() -> {
                         currentlyOnLocalFallback = false;
@@ -516,7 +556,18 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
+    }
+
+    @Override
     protected void onDestroy() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
         stopLocalServices();
         super.onDestroy();
     }
