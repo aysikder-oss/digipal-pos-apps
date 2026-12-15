@@ -1,0 +1,282 @@
+"use strict";
+
+const path = require("node:path");
+const { app, BrowserWindow, ipcMain, Menu } = require("electron");
+const WebSocket = require("ws");
+const { DiskOfflineStore } = require("./store");
+const { LocalWifiKdsRelay } = require("./relayServer");
+const {
+  buildEscPosReceipt,
+  buildEscPosKitchenSlip,
+  buildCashDrawerKick,
+  sendTcpEscPos,
+} = require("./escposPrinter");
+
+const DEFAULT_SERVER_URL = "https://digipalsignage.com";
+const DEFAULT_RELAY_PORT = 4123;
+
+let mainWindow = null;
+let store = null;
+let relay = null;
+let discoveredRelay = null;
+let kdsWs = null;
+let kdsBonjour = null;
+
+function getConfig() {
+  return (
+    store.readJson("app-config", null) || {
+      configured: false,
+      role: "pos",
+      serverUrl: DEFAULT_SERVER_URL,
+      relayPort: DEFAULT_RELAY_PORT,
+      printerHost: "",
+      printerPort: 9100,
+      usbPrinterName: "",
+    }
+  );
+}
+
+async function silentPrintHtml(html, deviceName) {
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    return await new Promise((resolve) => {
+      win.webContents.print(
+        { silent: true, printBackground: false, deviceName: deviceName || undefined },
+        (success) => resolve(Boolean(success)),
+      );
+    });
+  } catch {
+    return false;
+  } finally {
+    if (!win.isDestroyed()) win.close();
+  }
+}
+
+function sendKdsEventToRenderer(event) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("digipal:kds-event", event);
+  }
+}
+
+async function startPosRelay(cfg) {
+  if (relay) await relay.stop();
+  relay = new LocalWifiKdsRelay({
+    store,
+    port: Number(cfg.relayPort || DEFAULT_RELAY_PORT),
+    enableMdns: true,
+    onEvent: (ev) => sendKdsEventToRenderer(ev),
+  });
+  await relay.start();
+}
+
+function startKdsDiscovery() {
+  stopKdsDiscovery();
+  try {
+    const { Bonjour } = require("bonjour-service");
+    kdsBonjour = new Bonjour();
+    const browser = kdsBonjour.find({ type: "digipal-pos" }, (service) => {
+      const host = (service.addresses || []).find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) || service.host;
+      if (!host) return;
+      discoveredRelay = { host, port: service.port || DEFAULT_RELAY_PORT };
+      connectKdsRelayWs();
+    });
+    browser.start();
+  } catch {
+    // mDNS optional
+  }
+}
+
+function connectKdsRelayWs() {
+  if (!discoveredRelay) return;
+  if (kdsWs) { try { kdsWs.close(); } catch {} kdsWs = null; }
+  const wsUrl = `ws://${discoveredRelay.host}:${discoveredRelay.port}`;
+  try {
+    kdsWs = new WebSocket(wsUrl);
+    kdsWs.on("message", (raw) => {
+      try { sendKdsEventToRenderer(JSON.parse(String(raw))); } catch {}
+    });
+    kdsWs.on("close", () => {
+      setTimeout(() => { if (discoveredRelay) connectKdsRelayWs(); }, 3000);
+    });
+    kdsWs.on("error", () => {});
+  } catch {}
+}
+
+function stopKdsDiscovery() {
+  if (kdsWs) { try { kdsWs.close(); } catch {} kdsWs = null; }
+  if (kdsBonjour) { try { kdsBonjour.destroy(); } catch {} kdsBonjour = null; }
+  discoveredRelay = null;
+}
+
+async function loadRolePage(cfg) {
+  process.env.DIGIPAL_POS_ROLE = cfg.role === "kds" ? "kds" : "pos";
+  process.env.DIGIPAL_POS_VERSION = app.getVersion();
+
+  if (cfg.role === "kds") {
+    if (relay) { await relay.stop(); relay = null; }
+    startKdsDiscovery();
+  } else {
+    stopKdsDiscovery();
+    await startPosRelay(cfg);
+  }
+
+  const base = String(cfg.serverUrl || DEFAULT_SERVER_URL).replace(/\/$/, "");
+  const targetUrl = cfg.role === "kds" ? `${base}/restaurant/kds` : `${base}/restaurant/pos`;
+  try {
+    await mainWindow.loadURL(targetUrl);
+  } catch {
+    // If PC booted with zero internet, load local setup/offline page so staff can retry or use local KDS
+    if (cfg.role === "kds" && discoveredRelay) {
+      await mainWindow.loadURL(`http://${discoveredRelay.host}:${discoveredRelay.port}/kds`);
+    } else {
+      await mainWindow.loadFile(path.join(__dirname, "setup.html"));
+    }
+  }
+}
+
+function registerIpc() {
+  ipcMain.handle("digipal:get-config", () => ({
+    ...getConfig(),
+    relayStatus: relay ? relay.getStatus() : { active: false },
+  }));
+
+  ipcMain.handle("digipal:save-config", async (_e, nextCfg) => {
+    const merged = { ...getConfig(), ...nextCfg, configured: true };
+    store.writeJson("app-config", merged);
+    await loadRolePage(merged);
+    return merged;
+  });
+
+  ipcMain.handle("digipal:store-read", (_e, key) => store.read(key));
+  ipcMain.handle("digipal:store-write", (_e, key, value) => { store.write(key, value); });
+
+  ipcMain.handle("digipal:kds-push", async (_e, ticket) => {
+    if (relay) { relay.pushTicket(ticket); return true; }
+    return false;
+  });
+
+  ipcMain.handle("digipal:kds-list", async (_e, locationId) => {
+    if (relay) return relay.listTickets(locationId);
+    if (discoveredRelay) {
+      try {
+        const url = `http://${discoveredRelay.host}:${discoveredRelay.port}/api/tickets${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ""}`;
+        const res = await fetch(url);
+        if (res.ok) return await res.json();
+      } catch {}
+    }
+    return [];
+  });
+
+  ipcMain.handle("digipal:kds-bump", async (_e, ticketId) => {
+    if (relay) return Boolean(relay.bumpTicket(ticketId));
+    if (discoveredRelay) {
+      try {
+        const res = await fetch(`http://${discoveredRelay.host}:${discoveredRelay.port}/api/tickets/${encodeURIComponent(ticketId)}/bump`, { method: "POST" });
+        return res.ok;
+      } catch {}
+    }
+    return false;
+  });
+
+  ipcMain.handle("digipal:kds-status", () => {
+    if (relay) return relay.getStatus();
+    return {
+      active: Boolean(discoveredRelay),
+      host: discoveredRelay ? discoveredRelay.host : null,
+      port: discoveredRelay ? discoveredRelay.port : null,
+      connectedPeers: discoveredRelay ? 1 : 0,
+    };
+  });
+
+  ipcMain.handle("digipal:kds-86", (_e, { locationId, itemId, eightySixed }) => {
+    if (relay) relay.setLocalEightySix(locationId, itemId, eightySixed);
+  });
+
+  ipcMain.handle("digipal:print-receipt", async (_e, payload) => {
+    const cfg = getConfig();
+    if (cfg.printerHost) {
+      const buf = buildEscPosReceipt(payload);
+      return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buf);
+    }
+    if (cfg.usbPrinterName) {
+      const rows = (payload.items || []).map((it) => `<div>${it.qty}x ${it.name} — $${(it.lineTotalCents / 100).toFixed(2)}</div>`).join("");
+      return silentPrintHtml(`<body style="font-family:monospace;width:280px"><h3>${payload.restaurantName || "Receipt"}</h3><div>Order #${payload.orderNumber}</div><hr/>${rows}<hr/><strong>Total: $${((payload.totalCents || 0) / 100).toFixed(2)}</strong></body>`, cfg.usbPrinterName);
+    }
+    return false;
+  });
+
+  ipcMain.handle("digipal:print-kitchen", async (_e, payload) => {
+    const cfg = getConfig();
+    if (cfg.printerHost) {
+      const buf = buildEscPosKitchenSlip(payload);
+      return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buf);
+    }
+    if (cfg.usbPrinterName) {
+      const rows = (payload.items || []).map((it) => `<div><strong>${it.qty}x ${it.name}</strong>${it.notes ? ` (${it.notes})` : ""}</div>`).join("");
+      return silentPrintHtml(`<body style="font-family:monospace;width:280px"><h3>KITCHEN #${payload.orderNumber}</h3><hr/>${rows}</body>`, cfg.usbPrinterName);
+    }
+    return false;
+  });
+
+  ipcMain.handle("digipal:open-drawer", async () => {
+    const cfg = getConfig();
+    if (cfg.printerHost) {
+      return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buildCashDrawerKick());
+    }
+    return false;
+  });
+}
+
+function buildAppMenu() {
+  const menu = Menu.buildFromTemplate([
+    {
+      label: "Digipal POS",
+      submenu: [
+        {
+          label: "Device Role & Printer Settings…",
+          accelerator: "Ctrl+Shift+S",
+          click: () => { if (mainWindow) void mainWindow.loadFile(path.join(__dirname, "setup.html")); },
+        },
+        { role: "reload" },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    },
+  ]);
+  Menu.setApplicationMenu(menu);
+}
+
+app.whenReady().then(async () => {
+  store = new DiskOfflineStore(path.join(app.getPath("userData"), "offline-store"));
+  const cfg = getConfig();
+  process.env.DIGIPAL_POS_ROLE = cfg.role === "kds" ? "kds" : "pos";
+  process.env.DIGIPAL_POS_VERSION = app.getVersion();
+
+  registerIpc();
+  buildAppMenu();
+
+  mainWindow = new BrowserWindow({
+    width: 1366,
+    height: 820,
+    title: "Digipal POS",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  if (cfg.configured) {
+    await loadRolePage(cfg);
+  } else {
+    await mainWindow.loadFile(path.join(__dirname, "setup.html"));
+  }
+});
+
+app.on("window-all-closed", async () => {
+  stopKdsDiscovery();
+  if (relay) await relay.stop();
+  app.quit();
+});
