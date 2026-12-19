@@ -303,8 +303,10 @@ function registerIpc() {
       return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buf);
     }
     if (cfg.usbPrinterName) {
-      const rows = (payload.items || []).map((it) => `<div>${it.qty}x ${it.name} — $${(it.lineTotalCents / 100).toFixed(2)}</div>`).join("");
-      return silentPrintHtml(`<body style="font-family:monospace;width:280px"><h3>${payload.restaurantName || "Receipt"}</h3><div>Order #${payload.orderNumber}</div><hr/>${rows}<hr/><strong>Total: $${((payload.totalCents || 0) / 100).toFixed(2)}</strong></body>`, cfg.usbPrinterName);
+      const rawOk = await sendWindowsRawEscPos(cfg.usbPrinterName, buildEscPosReceipt(payload));
+      if (rawOk) return true;
+      const rows = (payload.items || []).map((it) => `<div>${it.qty}x ${it.name} — ${(it.lineTotalCents / 100).toFixed(2)}</div>`).join("");
+      return silentPrintHtml(`<body style="font-family:monospace;width:280px"><h3>${payload.restaurantName || "Receipt"}</h3><div>Order #${payload.orderNumber}</div><hr/>${rows}<hr/><strong>Total: ${((payload.totalCents || 0) / 100).toFixed(2)}</strong></body>`, cfg.usbPrinterName);
     }
     return false;
   });
@@ -316,6 +318,8 @@ function registerIpc() {
       return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buf);
     }
     if (cfg.usbPrinterName) {
+      const rawOk = await sendWindowsRawEscPos(cfg.usbPrinterName, buildEscPosKitchenSlip(payload));
+      if (rawOk) return true;
       const rows = (payload.items || []).map((it) => `<div><strong>${it.qty}x ${it.name}</strong>${it.notes ? ` (${it.notes})` : ""}</div>`).join("");
       return silentPrintHtml(`<body style="font-family:monospace;width:280px"><h3>KITCHEN #${payload.orderNumber}</h3><hr/>${rows}</body>`, cfg.usbPrinterName);
     }
@@ -437,6 +441,8 @@ function registerIpc() {
       return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buildEscPosReceipt(testPayload));
     }
     if (cfg.usbPrinterName) {
+      const rawOk = await sendWindowsRawEscPos(cfg.usbPrinterName, buildEscPosReceipt(testPayload));
+      if (rawOk) return true;
       return silentPrintHtml(
         '<body style="font-family:monospace;width:280px"><h3>Digipal POS</h3><div>Printer Test OK</div><hr/><div>Printer: ' + cfg.usbPrinterName + '</div><div>' + new Date().toLocaleString() + '</div></body>',
         cfg.usbPrinterName
