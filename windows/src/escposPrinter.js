@@ -12,55 +12,88 @@ function formatCents(cents) {
   return `$${value.toFixed(2)}`;
 }
 
-function padLine(left, right) {
+function padLine(left, right, width = LINE_WIDTH) {
   const l = String(left || "");
   const r = String(right || "");
-  const space = Math.max(1, LINE_WIDTH - l.length - r.length);
-  return `${l.slice(0, Math.max(1, LINE_WIDTH - r.length - 1))}${" ".repeat(space)}${r}\n`;
+  const space = Math.max(1, width - l.length - r.length);
+  return `${l.slice(0, Math.max(1, width - r.length - 1))}${" ".repeat(space)}${r}\n`;
 }
 
 function buildEscPosReceipt(payload) {
+  const cfg = (payload && payload.receiptConfig) || {};
+  const width = cfg.paperWidth === "58mm" ? 32 : LINE_WIDTH;
   const chunks = [];
   chunks.push(Buffer.from([ESC, 0x40])); // Initialize printer
   chunks.push(Buffer.from([ESC, 0x61, 0x01])); // Center align
   chunks.push(Buffer.from([ESC, 0x45, 0x01])); // Bold ON
-  chunks.push(Buffer.from(`${payload.restaurantName || "Digipal POS"}\n`, "utf8"));
+  chunks.push(Buffer.from(`${cfg.businessName || payload.restaurantName || "Digipal POS"}\n`, "utf8"));
   chunks.push(Buffer.from([ESC, 0x45, 0x00])); // Bold OFF
-  if (payload.locationName) chunks.push(Buffer.from(`${payload.locationName}\n`, "utf8"));
-  const headerMeta = `Order #${payload.orderNumber}${payload.tableCode ? `  Table ${payload.tableCode}` : ""}`;
-  chunks.push(Buffer.from(`${headerMeta}\n`, "utf8"));
-  chunks.push(Buffer.from(`${new Date(payload.createdAt || Date.now()).toLocaleString()}\n`, "utf8"));
-  chunks.push(Buffer.from(`${"-".repeat(LINE_WIDTH)}\n`, "utf8"));
+  if (cfg.tagline) chunks.push(Buffer.from(`${cfg.tagline}\n`, "utf8"));
+  if (cfg.address) chunks.push(Buffer.from(`${cfg.address}\n`, "utf8"));
+  if (cfg.phone) chunks.push(Buffer.from(`${cfg.phone}\n`, "utf8"));
+  if (cfg.taxIdLabel) chunks.push(Buffer.from(`${cfg.taxIdLabel}\n`, "utf8"));
+  if (!cfg.businessName && payload.locationName && payload.locationName !== payload.restaurantName) {
+    chunks.push(Buffer.from(`${payload.locationName}\n`, "utf8"));
+  }
+  if (cfg.headerNote) chunks.push(Buffer.from(`${cfg.headerNote}\n`, "utf8"));
+  if (cfg.showOrderNumber !== false) {
+    const headerMeta = `Order #${payload.orderNumber}${cfg.showTableOrChannel !== false && payload.tableCode ? `  Table ${payload.tableCode}` : ""}`;
+    chunks.push(Buffer.from(`${headerMeta}\n`, "utf8"));
+  }
+  if (cfg.showDateTime !== false) {
+    chunks.push(Buffer.from(`${new Date(payload.createdAt || Date.now()).toLocaleString()}\n`, "utf8"));
+  }
+  chunks.push(Buffer.from(`${"-".repeat(width)}\n`, "utf8"));
 
   chunks.push(Buffer.from([ESC, 0x61, 0x00])); // Left align
   for (const it of payload.items || []) {
-    chunks.push(Buffer.from(padLine(`${it.qty}x ${it.name}`, formatCents(it.lineTotalCents)), "utf8"));
-    for (const mod of it.modifiers || []) {
-      chunks.push(Buffer.from(`   + ${mod}\n`, "utf8"));
+    chunks.push(Buffer.from(padLine(`${it.qty}x ${it.name}`, formatCents(it.lineTotalCents), width), "utf8"));
+    if (cfg.showItemModifiers !== false) {
+      for (const mod of it.modifiers || []) {
+        chunks.push(Buffer.from(`   + ${mod}\n`, "utf8"));
+      }
     }
   }
 
-  chunks.push(Buffer.from(`${"-".repeat(LINE_WIDTH)}\n`, "utf8"));
-  chunks.push(Buffer.from(padLine("Subtotal", formatCents(payload.subtotalCents)), "utf8"));
-  if (payload.serviceChargeCents > 0) {
-    chunks.push(Buffer.from(padLine("Service", formatCents(payload.serviceChargeCents)), "utf8"));
-  }
-  chunks.push(Buffer.from(padLine("Tax", formatCents(payload.taxCents)), "utf8"));
-  if (payload.tipCents > 0) {
-    chunks.push(Buffer.from(padLine("Tip", formatCents(payload.tipCents)), "utf8"));
+  chunks.push(Buffer.from(`${"-".repeat(width)}\n`, "utf8"));
+  if (cfg.showTaxBreakdown !== false) {
+    chunks.push(Buffer.from(padLine("Subtotal", formatCents(payload.subtotalCents), width), "utf8"));
+    if (payload.serviceChargeCents > 0) {
+      chunks.push(Buffer.from(padLine("Service", formatCents(payload.serviceChargeCents), width), "utf8"));
+    }
+    chunks.push(Buffer.from(padLine("Tax", formatCents(payload.taxCents), width), "utf8"));
+    if (payload.tipCents > 0) {
+      chunks.push(Buffer.from(padLine("Tip", formatCents(payload.tipCents), width), "utf8"));
+    }
   }
   chunks.push(Buffer.from([ESC, 0x45, 0x01]));
-  chunks.push(Buffer.from(padLine("TOTAL", formatCents(payload.totalCents)), "utf8"));
+  chunks.push(Buffer.from(padLine("TOTAL", formatCents(payload.totalCents), width), "utf8"));
   chunks.push(Buffer.from([ESC, 0x45, 0x00]));
-  if (payload.tenderedCents != null) {
-    chunks.push(Buffer.from(padLine("Tendered", formatCents(payload.tenderedCents)), "utf8"));
+  if (cfg.showPaymentDetails !== false) {
+    if (payload.tenderedCents != null) {
+      chunks.push(Buffer.from(padLine("Tendered", formatCents(payload.tenderedCents), width), "utf8"));
+    }
+    if (payload.changeDueCents != null && payload.changeDueCents > 0) {
+      chunks.push(Buffer.from(padLine("Change Due", formatCents(payload.changeDueCents), width), "utf8"));
+    }
+    chunks.push(Buffer.from(padLine("Status", payload.paymentLabel || "PAID", width), "utf8"));
   }
-  if (payload.changeDueCents != null && payload.changeDueCents > 0) {
-    chunks.push(Buffer.from(padLine("Change Due", formatCents(payload.changeDueCents)), "utf8"));
+  if (cfg.showTipLine) {
+    chunks.push(Buffer.from(`${"-".repeat(width)}\n`, "utf8"));
+    chunks.push(Buffer.from(padLine("Tip:", "___________", width), "utf8"));
+    chunks.push(Buffer.from(padLine("Total:", "___________", width), "utf8"));
+    chunks.push(Buffer.from("\nSignature: _____________________\n", "utf8"));
   }
-  chunks.push(Buffer.from(padLine("Status", payload.paymentLabel || "PAID"), "utf8"));
+  if (cfg.footerNote) {
+    chunks.push(Buffer.from(`${"-".repeat(width)}\n`, "utf8"));
+    chunks.push(Buffer.from([ESC, 0x61, 0x01]));
+    chunks.push(Buffer.from(`${cfg.footerNote}\n`, "utf8"));
+    chunks.push(Buffer.from([ESC, 0x61, 0x00]));
+  }
   chunks.push(Buffer.from("\n\n\n", "utf8"));
-  chunks.push(Buffer.from([GS, 0x56, 0x41, 0x03])); // Partial cut
+  if (cfg.autoCut !== false) {
+    chunks.push(Buffer.from([GS, 0x56, 0x41, 0x03])); // Partial cut
+  }
   return Buffer.concat(chunks);
 }
 
