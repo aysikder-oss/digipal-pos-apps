@@ -124,7 +124,7 @@ public class EscPosPrinter {
     }
 
     public static byte[] buildCashDrawerKick() {
-        return new byte[]{ESC, 0x70, 0x00, 0x19, (byte) 0xFA};
+        return new byte[]{ESC, 0x70, 0x00, 0x19, (byte) 0xFA, ESC, 0x70, 0x01, 0x19, (byte) 0xFA};
     }
 
     public static boolean sendTcp(String host, int port, byte[] data) {

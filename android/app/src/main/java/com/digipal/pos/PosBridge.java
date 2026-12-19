@@ -14,6 +14,10 @@ package com.digipal.pos;
           String getRole();
           String getPrinterHost();
           int getPrinterPort();
+          String getUsbPrinterName();
+          String listPrintersJson();
+          String setPrinterConfigJson(String usbPrinterName, String printerHost, int printerPort);
+          boolean sendUsbRaw(byte[] bytes);
           LocalKdsRelayServer getLocalRelay();
           NsdRelayDiscovery getDiscovery();
           String startStoreHub(int locationId, String pairingPin, int port);
@@ -42,7 +46,7 @@ package com.digipal.pos;
 
       @JavascriptInterface
       public String getVersion() {
-          return "1.1.2";
+          return "1.1.3";
       }
 
       @JavascriptInterface
@@ -129,11 +133,23 @@ package com.digipal.pos;
           }
       }
 
+      private boolean sendEscPos(byte[] bytes) {
+          String ip = host.getPrinterHost();
+          if (ip != null && !ip.trim().isEmpty()) {
+              if (EscPosPrinter.sendTcp(ip, host.getPrinterPort(), bytes)) return true;
+          }
+          String usb = host.getUsbPrinterName();
+          if (usb != null && !usb.trim().isEmpty()) {
+              return host.sendUsbRaw(bytes);
+          }
+          return false;
+      }
+
       @JavascriptInterface
       public boolean printReceipt(String payloadJson) {
           try {
               byte[] bytes = EscPosPrinter.buildReceipt(new JSONObject(payloadJson));
-              return EscPosPrinter.sendTcp(host.getPrinterHost(), host.getPrinterPort(), bytes);
+              return sendEscPos(bytes);
           } catch (Exception e) {
               return false;
           }
@@ -143,7 +159,7 @@ package com.digipal.pos;
       public boolean printKitchenSlip(String payloadJson) {
           try {
               byte[] bytes = EscPosPrinter.buildKitchenSlip(new JSONObject(payloadJson));
-              return EscPosPrinter.sendTcp(host.getPrinterHost(), host.getPrinterPort(), bytes);
+              return sendEscPos(bytes);
           } catch (Exception e) {
               return false;
           }
@@ -151,7 +167,64 @@ package com.digipal.pos;
 
       @JavascriptInterface
       public boolean openCashDrawer() {
-          return EscPosPrinter.sendTcp(host.getPrinterHost(), host.getPrinterPort(), EscPosPrinter.buildCashDrawerKick());
+          return sendEscPos(EscPosPrinter.buildCashDrawerKick());
+      }
+
+      @JavascriptInterface
+      public String listPrintersJson() {
+          return host.listPrintersJson();
+      }
+
+      @JavascriptInterface
+      public String getPrinterConfigJson() {
+          try {
+              JSONObject o = new JSONObject();
+              o.put("usbPrinterName", host.getUsbPrinterName());
+              o.put("printerHost", host.getPrinterHost());
+              o.put("printerPort", host.getPrinterPort());
+              return o.toString();
+          } catch (Exception e) {
+              return "{\"usbPrinterName\":\"\",\"printerHost\":\"\",\"printerPort\":9100}";
+          }
+      }
+
+      @JavascriptInterface
+      public String setPrinterConfigJson(String cfgJson) {
+          try {
+              JSONObject in = new JSONObject(cfgJson);
+              String usb = in.has("usbPrinterName") ? in.optString("usbPrinterName", "") : host.getUsbPrinterName();
+              String ip = in.has("printerHost") ? in.optString("printerHost", "") : host.getPrinterHost();
+              int port = in.has("printerPort") ? in.optInt("printerPort", host.getPrinterPort()) : host.getPrinterPort();
+              return host.setPrinterConfigJson(usb, ip, port);
+          } catch (Exception e) {
+              return getPrinterConfigJson();
+          }
+      }
+
+      @JavascriptInterface
+      public boolean testPrint() {
+          try {
+              JSONObject p = new JSONObject();
+              p.put("restaurantName", "Digipal POS");
+              p.put("locationName", "Android Printer Test");
+              p.put("orderNumber", 0);
+              p.put("subtotalCents", 0);
+              p.put("serviceChargeCents", 0);
+              p.put("taxCents", 0);
+              p.put("tipCents", 0);
+              p.put("totalCents", 0);
+              p.put("paymentLabel", "TEST OK");
+              org.json.JSONArray items = new org.json.JSONArray();
+              JSONObject it = new JSONObject();
+              it.put("qty", 1);
+              it.put("name", "Printer Connected");
+              it.put("lineTotalCents", 0);
+              items.put(it);
+              p.put("items", items);
+              return sendEscPos(EscPosPrinter.buildReceipt(p));
+          } catch (Exception e) {
+              return false;
+          }
       }
 
       @JavascriptInterface
@@ -197,6 +270,10 @@ package com.digipal.pos;
           "  printReceipt:function(p){return Promise.resolve(Boolean(n.printReceipt(JSON.stringify(p))));}," +
           "  printKitchenSlip:function(p){return Promise.resolve(Boolean(n.printKitchenSlip(JSON.stringify(p))));}," +
           "  openCashDrawer:function(){return Promise.resolve(Boolean(n.openCashDrawer()));}," +
+          "  listPrinters:function(){try{return Promise.resolve(JSON.parse(n.listPrintersJson()||'[]'));}catch(e){return Promise.resolve([]);}}," +
+          "  getPrinterConfig:function(){try{return Promise.resolve(JSON.parse(n.getPrinterConfigJson()||'{}'));}catch(e){return Promise.resolve({usbPrinterName:'',printerHost:'',printerPort:9100});}}," +
+          "  setPrinterConfig:function(c){try{return Promise.resolve(JSON.parse(n.setPrinterConfigJson(JSON.stringify(c||{}))));}catch(e){return Promise.resolve({usbPrinterName:'',printerHost:'',printerPort:9100});}}," +
+          "  testPrint:function(){return Promise.resolve(Boolean(n.testPrint()));}," +
           "  startStoreHub:function(opts){try{return Promise.resolve(JSON.parse(n.startStoreHub(Number(opts.locationId||0),String(opts.pairingPin||''),Number(opts.port||4850))));}catch(e){return Promise.resolve({active:false,role:'standalone',locationId:null,hubUrl:null,pairingPin:null,connectedPeers:[],pendingCloudOps:0,reachable:false,nativeHostSupported:true,hubSeq:0});}}," +
           "  stopStoreHub:function(){return Promise.resolve(Boolean(n.stopStoreHub()));}," +
           "  getStoreHubStatus:function(){try{return Promise.resolve(JSON.parse(n.getStoreHubStatusJson()));}catch(e){return Promise.resolve({active:false,role:'standalone',locationId:null,hubUrl:null,pairingPin:null,connectedPeers:[],pendingCloudOps:0,reachable:false,nativeHostSupported:true,hubSeq:0});}}," +

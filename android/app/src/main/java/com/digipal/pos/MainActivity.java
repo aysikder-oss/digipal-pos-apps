@@ -89,6 +89,27 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     @Override public String getRole() { return prefs.getString("role", "pos"); }
     @Override public String getPrinterHost() { return prefs.getString("printerHost", ""); }
     @Override public int getPrinterPort() { return prefs.getInt("printerPort", 9100); }
+    @Override public String getUsbPrinterName() { return prefs.getString("usbPrinterName", ""); }
+    @Override public String listPrintersJson() { return UsbEscPosHelper.listPrinters(this).toString(); }
+    @Override public String setPrinterConfigJson(String usbPrinterName, String printerHost, int printerPort) {
+        String cleanUsb = usbPrinterName == null ? "" : usbPrinterName.trim();
+        String cleanIp = printerHost == null ? "" : printerHost.trim();
+        int cleanPort = printerPort > 0 ? printerPort : 9100;
+        prefs.edit().putString("usbPrinterName", cleanUsb).putString("printerHost", cleanIp).putInt("printerPort", cleanPort).apply();
+        if (!cleanUsb.isEmpty()) UsbEscPosHelper.requestPermissionIfNeeded(this, cleanUsb);
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("usbPrinterName", cleanUsb);
+            o.put("printerHost", cleanIp);
+            o.put("printerPort", cleanPort);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"usbPrinterName\":\"\",\"printerHost\":\"\",\"printerPort\":9100}";
+        }
+    }
+    @Override public boolean sendUsbRaw(byte[] bytes) {
+        return UsbEscPosHelper.sendRaw(this, getUsbPrinterName(), bytes);
+    }
     @Override public LocalKdsRelayServer getLocalRelay() { return localRelay; }
     @Override public NsdRelayDiscovery getDiscovery() { return discovery; }
 
