@@ -105,5 +105,5 @@ test("ESC/POS encoder builds receipt, kitchen slip, and cash drawer kick bytes",
   assert.ok(slip.toString("utf8").includes("Oat milk"));
 
   const kick = buildCashDrawerKick();
-  assert.deepEqual([...kick], [0x1b, 0x70, 0x00, 0x19, 0xfa]);
+  assert.deepEqual([...kick], [0x1b, 0x70, 0x00, 0x19, 0xfa, 0x1b, 0x70, 0x01, 0x19, 0xfa]);
 });

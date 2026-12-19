@@ -87,6 +87,6 @@ public class PosCoreTest {
         assertTrue(slipText.contains("Extra hot"));
 
         byte[] kick = EscPosPrinter.buildCashDrawerKick();
-        assertArrayEquals(new byte[]{0x1B, 0x70, 0x00, 0x19, (byte) 0xFA}, kick);
+        assertArrayEquals(new byte[]{0x1B, 0x70, 0x00, 0x19, (byte) 0xFA, 0x1B, 0x70, 0x01, 0x19, (byte) 0xFA}, kick);
     }
 }
