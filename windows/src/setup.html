@@ -53,8 +53,12 @@
       </div>
     </div>
 
+    <label for="usbPrinterSelect">Detected Windows / USB Printers</label>
+    <select id="usbPrinterSelect" style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:14px;margin-bottom:8px">
+      <option value="">-- Select a discovered printer (or type below) --</option>
+    </select>
     <label for="usbPrinterName">USB / Windows Printer Name (optional fallback)</label>
-    <input id="usbPrinterName" type="text" placeholder="e.g. EPSON TM-T88V" />
+    <input id="usbPrinterName" type="text" placeholder="e.g. POS-80C or EPSON TM-T88V" />
 
     <div class="relay-info" id="relayInfo">Local Wi-Fi KDS Relay starts automatically in POS Register mode (port 4123).</div>
 
@@ -81,7 +85,24 @@
     posBtn.addEventListener("click", () => setRole("pos"));
     kdsBtn.addEventListener("click", () => setRole("kds"));
 
+    const usbPrinterSelect = document.getElementById("usbPrinterSelect");
+    if (usbPrinterSelect) {
+      usbPrinterSelect.addEventListener("change", () => {
+        if (usbPrinterSelect.value) usbPrinterName.value = usbPrinterSelect.value;
+      });
+    }
     if (window.DigipalSetup) {
+      if (window.DigipalSetup.listPrinters && usbPrinterSelect) {
+        window.DigipalSetup.listPrinters().then((list) => {
+          for (const p of (list || [])) {
+            const opt = document.createElement("option");
+            opt.value = p.name;
+            opt.textContent = (p.displayName || p.name) + (p.isDefault ? " (Default)" : "");
+            usbPrinterSelect.appendChild(opt);
+          }
+          if (usbPrinterName.value) usbPrinterSelect.value = usbPrinterName.value;
+        }).catch(() => {});
+      }
       window.DigipalSetup.getConfig().then((cfg) => {
         if (!cfg) return;
         setRole(cfg.role === "kds" ? "kds" : "pos");

@@ -1,6 +1,7 @@
 "use strict";
 
 const net = require("node:net");
+const { execFile } = require("node:child_process");
 
 const ESC = 0x1b;
 const GS = 0x1d;
@@ -95,8 +96,8 @@ function buildEscPosKitchenSlip(payload) {
 }
 
 function buildCashDrawerKick() {
-  // Standard ESC/POS drawer kick pulse on pin 2
-  return Buffer.from([ESC, 0x70, 0x00, 0x19, 0xfa]);
+  // Standard ESC/POS drawer kick pulse on both pin 2 and pin 5
+  return Buffer.from([ESC, 0x70, 0x00, 0x19, 0xfa, ESC, 0x70, 0x01, 0x19, 0xfa]);
 }
 
 function sendTcpEscPos(host, port, buffer, timeoutMs = 4000) {
@@ -122,9 +123,51 @@ function sendTcpEscPos(host, port, buffer, timeoutMs = 4000) {
   });
 }
 
+function sendWindowsRawEscPos(printerName, buffer, timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    if (process.platform !== "win32" || !printerName || !buffer || !buffer.length) {
+      return resolve(false);
+    }
+    const b64 = Buffer.from(buffer).toString("base64");
+    const safeName = String(printerName).replace(/'/g, "''");
+    const ps = [
+      "$sig = '",
+      "[StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)] public class DOCINFOA { [MarshalAs(UnmanagedType.LPStr)] public string pDocName; [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile; [MarshalAs(UnmanagedType.LPStr)] public string pDataType; }",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"OpenPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)] public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"ClosePrinter\", SetLastError=true)] public static extern bool ClosePrinter(IntPtr hPrinter);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"StartDocPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)] public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"EndDocPrinter\", SetLastError=true)] public static extern bool EndDocPrinter(IntPtr hPrinter);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"StartPagePrinter\", SetLastError=true)] public static extern bool StartPagePrinter(IntPtr hPrinter);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"EndPagePrinter\", SetLastError=true)] public static extern bool EndPagePrinter(IntPtr hPrinter);",
+      "[DllImport(\"winspool.Drv\", EntryPoint=\"WritePrinter\", SetLastError=true)] public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, Int32 dwCount, out Int32 dwWritten);",
+      "';",
+      "$t = Add-Type -MemberDefinition $sig -Name 'DigipalRawPrint' -Namespace 'Win32' -PassThru;",
+      "$bytes = [Convert]::FromBase64String('" + b64 + "');",
+      "$h = [IntPtr]::Zero;",
+      "if (-not $t::OpenPrinter('" + safeName + "', [ref]$h, [IntPtr]::Zero)) { exit 1 }",
+      "try {",
+      "  $di = New-Object Win32.DigipalRawPrint+DOCINFOA; $di.pDocName = 'Digipal ESC/POS'; $di.pDataType = 'RAW';",
+      "  if (-not $t::StartDocPrinter($h, 1, $di)) { exit 2 }",
+      "  $t::StartPagePrinter($h) | Out-Null;",
+      "  $ptr = [Runtime.InteropServices.Marshal]::AllocCoTaskMem($bytes.Length);",
+      "  try { [Runtime.InteropServices.Marshal]::Copy($bytes, 0, $ptr, $bytes.Length); $w = 0; $ok = $t::WritePrinter($h, $ptr, $bytes.Length, [ref]$w); } finally { [Runtime.InteropServices.Marshal]::FreeCoTaskMem($ptr); }",
+      "  $t::EndPagePrinter($h) | Out-Null; $t::EndDocPrinter($h) | Out-Null;",
+      "  if (-not $ok) { exit 3 }",
+      "} finally { $t::ClosePrinter($h) | Out-Null }",
+      ].join("\n");
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+      { timeout: timeoutMs, windowsHide: true },
+      (err) => resolve(!err)
+    );
+  });
+}
+
 module.exports = {
   buildEscPosReceipt,
   buildEscPosKitchenSlip,
   buildCashDrawerKick,
   sendTcpEscPos,
+  sendWindowsRawEscPos,
 };

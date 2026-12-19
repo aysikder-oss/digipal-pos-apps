@@ -45,6 +45,10 @@ contextBridge.exposeInMainWorld("DigipalPosBridge", {
   printReceipt: (payload) => ipcRenderer.invoke("digipal:print-receipt", payload),
   printKitchenSlip: (payload) => ipcRenderer.invoke("digipal:print-kitchen", payload),
   openCashDrawer: () => ipcRenderer.invoke("digipal:open-drawer"),
+  listPrinters: () => ipcRenderer.invoke("digipal:list-printers"),
+  getPrinterConfig: () => ipcRenderer.invoke("digipal:get-printer-config"),
+  setPrinterConfig: (cfg) => ipcRenderer.invoke("digipal:set-printer-config", cfg),
+  testPrint: () => ipcRenderer.invoke("digipal:test-print"),
 
     startStoreHub: (opts) => ipcRenderer.invoke("digipal:store-hub-start", opts),
     stopStoreHub: () => ipcRenderer.invoke("digipal:store-hub-stop"),
@@ -62,4 +66,5 @@ contextBridge.exposeInMainWorld("DigipalPosBridge", {
 contextBridge.exposeInMainWorld("DigipalSetup", {
   getConfig: () => ipcRenderer.invoke("digipal:get-config"),
   saveConfig: (cfg) => ipcRenderer.invoke("digipal:save-config", cfg),
+  listPrinters: () => ipcRenderer.invoke("digipal:list-printers"),
 });

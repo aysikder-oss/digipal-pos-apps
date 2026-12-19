@@ -12,6 +12,7 @@ const {
   buildEscPosKitchenSlip,
   buildCashDrawerKick,
   sendTcpEscPos,
+  sendWindowsRawEscPos,
 } = require("./escposPrinter");
 
 const DEFAULT_SERVER_URL = "https://digipalsignage.com";
@@ -365,10 +366,81 @@ function registerIpc() {
       if (storeHub) storeHub.publishSnapshot(locationId, key, valueJson);
     });
 
-    ipcMain.handle("digipal:open-drawer", async () => {
+  ipcMain.handle("digipal:open-drawer", async () => {
     const cfg = getConfig();
     if (cfg.printerHost) {
       return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buildCashDrawerKick());
+    }
+    if (cfg.usbPrinterName) {
+      return sendWindowsRawEscPos(cfg.usbPrinterName, buildCashDrawerKick());
+    }
+    return false;
+  });
+
+  ipcMain.handle("digipal:list-printers", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    try {
+      const list = await mainWindow.webContents.getPrintersAsync();
+      return (list || []).map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        description: p.description || "",
+        isDefault: Boolean(p.isDefault),
+        status: Number(p.status || 0),
+      }));
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle("digipal:get-printer-config", () => {
+    const cfg = getConfig();
+    return {
+      usbPrinterName: cfg.usbPrinterName || "",
+      printerHost: cfg.printerHost || "",
+      printerPort: Number(cfg.printerPort) || 9100,
+    };
+  });
+
+  ipcMain.handle("digipal:set-printer-config", (_e, next) => {
+    const current = getConfig();
+    const updated = {
+      ...current,
+      usbPrinterName: next && typeof next.usbPrinterName === "string" ? next.usbPrinterName.trim() : (current.usbPrinterName || ""),
+      printerHost: next && typeof next.printerHost === "string" ? next.printerHost.trim() : (current.printerHost || ""),
+      printerPort: next && next.printerPort ? Number(next.printerPort) : (Number(current.printerPort) || 9100),
+    };
+    store.writeJson("app-config", updated);
+    return {
+      usbPrinterName: updated.usbPrinterName,
+      printerHost: updated.printerHost,
+      printerPort: updated.printerPort,
+    };
+  });
+
+  ipcMain.handle("digipal:test-print", async () => {
+    const cfg = getConfig();
+    const testPayload = {
+      restaurantName: "Digipal POS",
+      locationName: "Printer Test",
+      orderNumber: 0,
+      createdAt: new Date().toISOString(),
+      items: [{ name: "USB / Thermal Printer OK", qty: 1, lineTotalCents: 0 }],
+      subtotalCents: 0,
+      serviceChargeCents: 0,
+      taxCents: 0,
+      tipCents: 0,
+      totalCents: 0,
+      paymentLabel: "TEST",
+    };
+    if (cfg.printerHost) {
+      return sendTcpEscPos(cfg.printerHost, cfg.printerPort || 9100, buildEscPosReceipt(testPayload));
+    }
+    if (cfg.usbPrinterName) {
+      return silentPrintHtml(
+        '<body style="font-family:monospace;width:280px"><h3>Digipal POS</h3><div>Printer Test OK</div><hr/><div>Printer: ' + cfg.usbPrinterName + '</div><div>' + new Date().toLocaleString() + '</div></body>',
+        cfg.usbPrinterName
+      );
     }
     return false;
   });
