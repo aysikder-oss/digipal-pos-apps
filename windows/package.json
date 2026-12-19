@@ -1,6 +1,6 @@
 {
   "name": "digipal-pos-windows",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Digipal POS Register & Kitchen Display (KDS) for Windows with automatic local Wi-Fi offline operation",
   "main": "src/main.js",
   "scripts": {

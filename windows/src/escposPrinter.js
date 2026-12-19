@@ -156,51 +156,111 @@ function sendTcpEscPos(host, port, buffer, timeoutMs = 4000) {
   });
 }
 
-function sendWindowsRawEscPos(printerName, buffer, timeoutMs = 6000) {
-  return new Promise((resolve) => {
-    if (process.platform !== "win32" || !printerName || !buffer || !buffer.length) {
-      return resolve(false);
-    }
-    const b64 = Buffer.from(buffer).toString("base64");
-    const safeName = String(printerName).replace(/'/g, "''");
-    const ps = [
-      "$sig = '",
-      "[StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)] public class DOCINFOA { [MarshalAs(UnmanagedType.LPStr)] public string pDocName; [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile; [MarshalAs(UnmanagedType.LPStr)] public string pDataType; }",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"OpenPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)] public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"ClosePrinter\", SetLastError=true)] public static extern bool ClosePrinter(IntPtr hPrinter);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"StartDocPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)] public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"EndDocPrinter\", SetLastError=true)] public static extern bool EndDocPrinter(IntPtr hPrinter);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"StartPagePrinter\", SetLastError=true)] public static extern bool StartPagePrinter(IntPtr hPrinter);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"EndPagePrinter\", SetLastError=true)] public static extern bool EndPagePrinter(IntPtr hPrinter);",
-      "[DllImport(\"winspool.Drv\", EntryPoint=\"WritePrinter\", SetLastError=true)] public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, Int32 dwCount, out Int32 dwWritten);",
-      "';",
-      "$t = Add-Type -MemberDefinition $sig -Name 'DigipalRawPrint' -Namespace 'Win32' -PassThru;",
-      "$bytes = [Convert]::FromBase64String('" + b64 + "');",
-      "$h = [IntPtr]::Zero;",
-      "if (-not $t::OpenPrinter('" + safeName + "', [ref]$h, [IntPtr]::Zero)) { exit 1 }",
-      "try {",
-      "  $di = New-Object Win32.DigipalRawPrint+DOCINFOA; $di.pDocName = 'Digipal ESC/POS'; $di.pDataType = 'RAW';",
-      "  if (-not $t::StartDocPrinter($h, 1, $di)) { exit 2 }",
-      "  $t::StartPagePrinter($h) | Out-Null;",
-      "  $ptr = [Runtime.InteropServices.Marshal]::AllocCoTaskMem($bytes.Length);",
-      "  try { [Runtime.InteropServices.Marshal]::Copy($bytes, 0, $ptr, $bytes.Length); $w = 0; $ok = $t::WritePrinter($h, $ptr, $bytes.Length, [ref]$w); } finally { [Runtime.InteropServices.Marshal]::FreeCoTaskMem($ptr); }",
-      "  $t::EndPagePrinter($h) | Out-Null; $t::EndDocPrinter($h) | Out-Null;",
-      "  if (-not $ok) { exit 3 }",
-      "} finally { $t::ClosePrinter($h) | Out-Null }",
-      ].join("\n");
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
-      { timeout: timeoutMs, windowsHide: true },
-      (err) => resolve(!err)
-    );
-  });
-}
+const WIN_RAW_PRINTER_CS = `
+    using System;
+    using System.Runtime.InteropServices;
 
-module.exports = {
+    public class DigipalRawPrinter {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    public class DOCINFOA {
+      [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
+      [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
+      [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+    }
+
+    [DllImport("winspool.Drv", EntryPoint = "OpenPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool OpenPrinter([MarshalAs(UnmanagedType.LPStr)] string szPrinter, out IntPtr hPrinter, IntPtr pd);
+
+    [DllImport("winspool.Drv", EntryPoint = "ClosePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool ClosePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.Drv", EntryPoint = "StartDocPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+
+    [DllImport("winspool.Drv", EntryPoint = "EndDocPrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool EndDocPrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.Drv", EntryPoint = "StartPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool StartPagePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.Drv", EntryPoint = "EndPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool EndPagePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.Drv", EntryPoint = "WritePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, Int32 dwCount, out Int32 dwWritten);
+
+    public static bool SendBytes(string printerName, byte[] bytes) {
+      IntPtr hPrinter = IntPtr.Zero;
+      if (!OpenPrinter(printerName.Normalize(), out hPrinter, IntPtr.Zero)) return false;
+      try {
+        DOCINFOA di = new DOCINFOA();
+        di.pDocName = "Digipal POS";
+        di.pDataType = "RAW";
+        if (!StartDocPrinter(hPrinter, 1, di)) return false;
+        try {
+          if (!StartPagePrinter(hPrinter)) return false;
+          IntPtr pUnmanaged = Marshal.AllocCoTaskMem(bytes.Length);
+          try {
+            Marshal.Copy(bytes, 0, pUnmanaged, bytes.Length);
+            Int32 written = 0;
+            bool ok = WritePrinter(hPrinter, pUnmanaged, bytes.Length, out written);
+            EndPagePrinter(hPrinter);
+            return ok && written > 0;
+          } finally {
+            Marshal.FreeCoTaskMem(pUnmanaged);
+          }
+        } finally {
+          EndDocPrinter(hPrinter);
+        }
+      } finally {
+        ClosePrinter(hPrinter);
+      }
+    }
+    }
+    `;
+
+    function buildWindowsRawPsScript(printerName, b64) {
+    const safeName = String(printerName).replace(/'/g, "''");
+    return [
+      "$ErrorActionPreference = 'Stop'",
+      "$code = @'",
+      WIN_RAW_PRINTER_CS.trim(),
+      "'@",
+      "Add-Type -TypeDefinition $code -Language CSharp",
+      "$bytes = [Convert]::FromBase64String('" + b64 + "')",
+      "$ok = [DigipalRawPrinter]::SendBytes('" + safeName + "', $bytes)",
+      "if (-not $ok) { exit 1 }",
+    ].join("\r\n");
+    }
+
+    function sendWindowsRawEscPos(printerName, buffer, timeoutMs = 8000) {
+    return new Promise((resolve) => {
+      if (process.platform !== "win32" || !printerName || !buffer || !buffer.length) {
+        return resolve(false);
+      }
+      const b64 = Buffer.from(buffer).toString("base64");
+      const ps = buildWindowsRawPsScript(printerName, b64);
+      const encoded = Buffer.from(ps, "utf16le").toString("base64");
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+        { timeout: timeoutMs, windowsHide: true },
+        (err, _stdout, stderr) => {
+          if (err) {
+            console.error("[escpos] Windows raw print failed:", err.message, stderr || "");
+            return resolve(false);
+          }
+          return resolve(true);
+        }
+      );
+    });
+    }
+
+    module.exports = {
   buildEscPosReceipt,
   buildEscPosKitchenSlip,
   buildCashDrawerKick,
   sendTcpEscPos,
   sendWindowsRawEscPos,
+  buildWindowsRawPsScript,
 };

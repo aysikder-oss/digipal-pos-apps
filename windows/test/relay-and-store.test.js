@@ -107,3 +107,18 @@ test("ESC/POS encoder builds receipt, kitchen slip, and cash drawer kick bytes",
   const kick = buildCashDrawerKick();
   assert.deepEqual([...kick], [0x1b, 0x70, 0x00, 0x19, 0xfa, 0x1b, 0x70, 0x01, 0x19, 0xfa]);
 });
+
+test("Windows raw ESC/POS C# helper compiles cleanly on win32", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows-only test");
+    return;
+  }
+  const { execFileSync } = require("node:child_process");
+  const { buildWindowsRawPsScript } = require("../src/escposPrinter");
+  const ps = buildWindowsRawPsScript("NON_EXISTENT_TEST_PRINTER", "G3AA");
+  // Compile only (do not call SendBytes on a fake printer)
+  const compileOnly = ps.split("\r\n").slice(0, -3).join("\r\n") + "\r\n[DigipalRawPrinter].FullName";
+  const encoded = Buffer.from(compileOnly, "utf16le").toString("base64");
+  const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { encoding: "utf8" });
+  assert.ok(out.includes("DigipalRawPrinter"));
+});
