@@ -24,6 +24,9 @@ package com.digipal.pos;
           boolean stopStoreHub();
           String getStoreHubStatusJson();
           void publishStoreHubSnapshot(int locationId, String key, String valueJson);
+            boolean isTapToPaySupported();
+            void startTapToPay(String requestId, String clientSecret, String connectionTokenUrl, String stripeLocationId, boolean simulated);
+            boolean cancelTapToPay();
       }
 
       private final DiskOfflineStore store;
@@ -46,7 +49,7 @@ package com.digipal.pos;
 
       @JavascriptInterface
       public String getVersion() {
-          return "1.1.4";
+          return "1.1.5";
       }
 
       @JavascriptInterface
@@ -247,12 +250,40 @@ package com.digipal.pos;
           host.publishStoreHubSnapshot(locationId, key, valueJson);
       }
 
-      public static final String JS_BRIDGE_SHIM =
+      @JavascriptInterface
+        public boolean isTapToPaySupported() {
+            return host.isTapToPaySupported();
+        }
+
+        @JavascriptInterface
+        public void startTapToPay(String requestId, String optsJson) {
+            try {
+                JSONObject o = new JSONObject(optsJson);
+                host.startTapToPay(
+                    requestId,
+                    o.optString("clientSecret", ""),
+                    o.optString("connectionTokenUrl", ""),
+                    o.optString("stripeLocationId", ""),
+                    o.optBoolean("simulated", false)
+                );
+            } catch (Exception e) {
+                // Handled on JS side
+            }
+        }
+
+        @JavascriptInterface
+        public boolean cancelTapToPay() {
+            return host.cancelTapToPay();
+        }
+
+        public static final String JS_BRIDGE_SHIM =
           "(function(){" +
           "if(window.DigipalPosBridge||!window.__DigipalAndroidNative)return;" +
           "const n=window.__DigipalAndroidNative;" +
           "const listeners=new Set();" +
           "const hubListeners=new Set();" +
+          "const ttpPending=new Map();var ttpSeq=0;" +
+          "window.__digipalResolveTapToPay=function(id,res){var r=ttpPending.get(id);if(r){ttpPending.delete(id);r(res);}};" +
           "window.__digipalEmitKdsEvent=function(ev){listeners.forEach(function(cb){try{cb(ev);}catch(e){}});};" +
           "window.__digipalEmitStoreHubEvent=function(ev){hubListeners.forEach(function(cb){try{cb(ev);}catch(e){}});};" +
           "window.DigipalPosBridge={" +
@@ -278,7 +309,10 @@ package com.digipal.pos;
           "  stopStoreHub:function(){return Promise.resolve(Boolean(n.stopStoreHub()));}," +
           "  getStoreHubStatus:function(){try{return Promise.resolve(JSON.parse(n.getStoreHubStatusJson()));}catch(e){return Promise.resolve({active:false,role:'standalone',locationId:null,hubUrl:null,pairingPin:null,connectedPeers:[],pendingCloudOps:0,reachable:false,nativeHostSupported:true,hubSeq:0});}}," +
           "  publishStoreHubSnapshot:function(loc,k,v){n.publishStoreHubSnapshot(Number(loc),String(k),String(v));return Promise.resolve();}," +
-          "  onStoreHubEvent:function(cb){if(typeof cb==='function')hubListeners.add(cb);return function(){hubListeners.delete(cb);};}" +
+          "  onStoreHubEvent:function(cb){if(typeof cb==='function')hubListeners.add(cb);return function(){hubListeners.delete(cb);};}," +
+          "  isTapToPaySupported:function(){try{return Promise.resolve(Boolean(n.isTapToPaySupported()));}catch(e){return Promise.resolve(false);}}," +
+          "  collectTapToPay:function(opts){return new Promise(function(resolve){var id='ttp_'+(++ttpSeq);ttpPending.set(id,resolve);try{n.startTapToPay(id,JSON.stringify(opts||{}));}catch(e){ttpPending.delete(id);resolve({ok:false,error:String(e)});}});}," +
+          "  cancelTapToPay:function(){try{return Promise.resolve(Boolean(n.cancelTapToPay()));}catch(e){return Promise.resolve(false);}}" +
           "};" +
           "})();";
     }

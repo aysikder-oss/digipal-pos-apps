@@ -61,6 +61,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     private LocalKdsRelayServer localRelay;
     private LocalStoreHubServer storeHub;
     private NsdRelayDiscovery discovery;
+    private StripeTapToPayManager tapToPay;
     private WebView webView;
     private FrameLayout rootContainer;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -74,6 +75,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         store = new DiskOfflineStore(new File(getFilesDir(), "offline-store"));
         shellCache = new OfflineShellCache(new File(getFilesDir(), "offline-shell-cache"));
+        tapToPay = new StripeTapToPayManager(this);
 
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(Color.parseColor("#0F172A"));
@@ -110,7 +112,32 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     @Override public boolean sendUsbRaw(byte[] bytes) {
         return UsbEscPosHelper.sendRaw(this, getUsbPrinterName(), bytes);
     }
-    @Override public LocalKdsRelayServer getLocalRelay() { return localRelay; }
+    @Override public boolean isTapToPaySupported() { return tapToPay != null && tapToPay.isSupported(); }
+      @Override public void startTapToPay(String requestId, String clientSecret, String connectionTokenUrl, String stripeLocationId, boolean simulated) {
+          if (tapToPay == null) {
+              emitTapToPayResultToWebView(requestId, false, null, "Tap to Pay unavailable");
+              return;
+          }
+          tapToPay.collectPayment(clientSecret, connectionTokenUrl, stripeLocationId, simulated, (ok, piId, err) ->
+              emitTapToPayResultToWebView(requestId, ok, piId, err)
+          );
+      }
+      @Override public boolean cancelTapToPay() {
+          if (tapToPay != null) tapToPay.cancel();
+          return true;
+      }
+      private void emitTapToPayResultToWebView(String requestId, boolean ok, String paymentIntentId, String error) {
+          if (webView == null) return;
+          try {
+              JSONObject obj = new JSONObject();
+              obj.put("ok", ok);
+              if (paymentIntentId != null) obj.put("paymentIntentId", paymentIntentId);
+              if (error != null) obj.put("error", error);
+              final String js = "window.__digipalResolveTapToPay && window.__digipalResolveTapToPay(" + JSONObject.quote(requestId) + "," + obj.toString() + ");";
+              mainHandler.post(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
+          } catch (Exception ignored) {}
+      }
+      @Override public LocalKdsRelayServer getLocalRelay() { return localRelay; }
     @Override public NsdRelayDiscovery getDiscovery() { return discovery; }
 
       @Override
