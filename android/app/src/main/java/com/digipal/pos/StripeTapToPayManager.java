@@ -1,29 +1,18 @@
 package com.digipal.pos;
 
-import android.Manifest;
 import android.app.Activity;
-import android.content.pm.PackageManager;
-import android.nfc.NfcAdapter;
-import android.os.Build;
 import android.webkit.CookieManager;
 
 import androidx.annotation.NonNull;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import com.stripe.stripeterminal.Terminal;
 import com.stripe.stripeterminal.external.callable.Callback;
 import com.stripe.stripeterminal.external.callable.Cancelable;
 import com.stripe.stripeterminal.external.callable.ConnectionTokenCallback;
 import com.stripe.stripeterminal.external.callable.ConnectionTokenProvider;
-import com.stripe.stripeterminal.external.callable.DiscoveryListener;
 import com.stripe.stripeterminal.external.callable.PaymentIntentCallback;
-import com.stripe.stripeterminal.external.callable.ReaderCallback;
-import com.stripe.stripeterminal.external.callable.TapToPayReaderListener;
 import com.stripe.stripeterminal.external.callable.TerminalListener;
-import com.stripe.stripeterminal.external.models.ConnectionConfiguration;
 import com.stripe.stripeterminal.external.models.ConnectionTokenException;
-import com.stripe.stripeterminal.external.models.DiscoveryConfiguration;
 import com.stripe.stripeterminal.external.models.PaymentIntent;
 import com.stripe.stripeterminal.external.models.Reader;
 import com.stripe.stripeterminal.external.models.TerminalException;
@@ -36,21 +25,21 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Manages Stripe Terminal Tap to Pay on Android for Digipal POS.
- * Uses the store's own connected Stripe account via the backend connection-token endpoint.
+ * Manages Stripe Terminal payment collection for Digipal POS across both flavors:
+ * - phone flavor: Tap to Pay on Android (built-in phone NFC)
+ * - s700 flavor: Stripe Terminal Apps on Devices (S700 / S710 / T600 handoff mode)
+ * Always uses the store's own connected Stripe account via the backend connection-token endpoint.
  */
 public class StripeTapToPayManager {
     public interface ResultCallback {
         void onResult(boolean ok, String paymentIntentId, String error);
     }
 
-    private static final int LOCATION_PERM_REQ = 4401;
     private final Activity activity;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile String activeTokenUrl = "";
@@ -62,13 +51,7 @@ public class StripeTapToPayManager {
     }
 
     public boolean isSupported() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
-        try {
-            NfcAdapter adapter = NfcAdapter.getDefaultAdapter(activity);
-            return adapter != null;
-        } catch (Throwable t) {
-            return false;
-        }
+        return StripeTerminalReaderHelper.isSupported(activity);
     }
 
     public void cancel() {
@@ -89,23 +72,9 @@ public class StripeTapToPayManager {
         final boolean simulated,
         final ResultCallback cb
     ) {
-        if (!isSupported()) {
-            cb.onResult(false, null, "Tap to Pay requires an Android 11+ device with NFC.");
-            return;
-        }
-        NfcAdapter nfc = NfcAdapter.getDefaultAdapter(activity);
-        if (nfc == null || !nfc.isEnabled()) {
-            cb.onResult(false, null, "Please turn on NFC in Android Settings to use Tap to Pay.");
-            return;
-        }
-        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(
-                activity,
-                new String[]{ Manifest.permission.ACCESS_FINE_LOCATION },
-                LOCATION_PERM_REQ
-            );
-            cb.onResult(false, null, "Location permission is required for Tap to Pay — please allow Location and tap Charge again.");
+        String preflightErr = StripeTerminalReaderHelper.preflightError(activity);
+        if (preflightErr != null) {
+            cb.onResult(false, null, preflightErr);
             return;
         }
 
@@ -128,7 +97,7 @@ public class StripeTapToPayManager {
                 if (!locId.isEmpty()) {
                     lastResolvedLocationId = locId;
                 }
-                if (lastResolvedLocationId.isEmpty()) {
+                if (StripeTerminalReaderHelper.requiresLocationId() && lastResolvedLocationId.isEmpty()) {
                     finish.onResult(false, null, "Missing Stripe Terminal Location ID for this store.");
                     return;
                 }
@@ -141,45 +110,22 @@ public class StripeTapToPayManager {
                     return;
                 }
 
-                DiscoveryConfiguration config = new DiscoveryConfiguration.TapToPayDiscoveryConfiguration(simulated);
-                final AtomicBoolean readerPicked = new AtomicBoolean(false);
-                activeCancelable = Terminal.getInstance().discoverReaders(
-                    config,
-                    new DiscoveryListener() {
+                activeCancelable = StripeTerminalReaderHelper.discoverAndConnect(
+                    lastResolvedLocationId,
+                    simulated,
+                    new StripeTerminalReaderHelper.ConnectCallback() {
                         @Override
-                        public void onUpdateDiscoveredReaders(@NonNull List<Reader> readers) {
-                            if (readers.isEmpty() || !readerPicked.compareAndSet(false, true)) return;
-                            Reader reader = readers.get(0);
-                            ConnectionConfiguration.TapToPayConnectionConfiguration connCfg =
-                                new ConnectionConfiguration.TapToPayConnectionConfiguration(
-                                    lastResolvedLocationId,
-                                    true,
-                                    new TapToPayReaderListener() {}
-                                );
-                            Terminal.getInstance().connectReader(reader, connCfg, new ReaderCallback() {
-                                @Override
-                                public void onSuccess(@NonNull Reader r) {
-                                    runCollectFlow(clientSecret, finish);
-                                }
-                                @Override
-                                public void onFailure(@NonNull TerminalException e) {
-                                    finish.onResult(false, null, e.getErrorMessage());
-                                }
-                            });
+                        public void onConnected(@NonNull Reader reader) {
+                            runCollectFlow(clientSecret, finish);
                         }
-                    },
-                    new Callback() {
-                        @Override public void onSuccess() {}
                         @Override
-                        public void onFailure(@NonNull TerminalException e) {
-                            if (!readerPicked.get()) {
-                                finish.onResult(false, null, e.getErrorMessage());
-                            }
+                        public void onError(@NonNull String errorMessage) {
+                            finish.onResult(false, null, errorMessage);
                         }
                     }
                 );
             } catch (Exception ex) {
-                finish.onResult(false, null, ex.getMessage() != null ? ex.getMessage() : "Tap to Pay initialization failed");
+                finish.onResult(false, null, ex.getMessage() != null ? ex.getMessage() : "Stripe Terminal initialization failed");
             }
         });
     }

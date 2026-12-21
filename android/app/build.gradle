@@ -10,12 +10,39 @@ android {
         applicationId "com.digipal.pos"
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName "1.1.6"
+        versionCode 10
+        versionName "1.2.0"
+    }
+
+    flavorDimensions += "terminal"
+    productFlavors {
+        phone {
+            dimension "terminal"
+            buildConfigField "String", "TERMINAL_FLAVOR", '"phone"'
+        }
+        s700 {
+            dimension "terminal"
+            buildConfigField "String", "TERMINAL_FLAVOR", '"s700"'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     signingConfigs {
         debug {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+        release {
+            def ksPath = System.getenv("DIGIPAL_KEYSTORE_PATH") ?: findProperty("DIGIPAL_KEYSTORE_PATH")
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv("DIGIPAL_KEYSTORE_PASSWORD") ?: findProperty("DIGIPAL_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("DIGIPAL_KEY_ALIAS") ?: findProperty("DIGIPAL_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("DIGIPAL_KEY_PASSWORD") ?: findProperty("DIGIPAL_KEY_PASSWORD") ?: ""
+            }
             enableV1Signing = true
             enableV2Signing = true
         }
@@ -26,7 +53,8 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig signingConfigs.debug
+            def hasReleaseKs = (System.getenv("DIGIPAL_KEYSTORE_PATH") ?: findProperty("DIGIPAL_KEYSTORE_PATH")) != null
+            signingConfig hasReleaseKs ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -43,7 +71,26 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
     implementation 'com.stripe:stripeterminal-core:4.7.6'
-    implementation 'com.stripe:stripeterminal-taptopay:4.7.6'
+    phoneImplementation 'com.stripe:stripeterminal-taptopay:4.7.6'
+    s700Implementation 'com.stripe:stripeterminal-appsondevices:4.7.6'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+}
+
+// Mirror flavor APKs into outputs/apk/{debug,release}/ so existing CI upload globs pick up both phone & s700 APKs
+tasks.matching { it.name == 'assembleRelease' || it.name == 'assembleDebug' }.configureEach {
+    doLast {
+        def buildType = it.name == 'assembleRelease' ? 'release' : 'debug'
+        def destDir = new File(buildDir, "outputs/apk/${buildType}")
+        destDir.mkdirs()
+        ['phone', 's700'].each { flavor ->
+            def srcDir = new File(buildDir, "outputs/apk/${flavor}/${buildType}")
+            if (srcDir.exists()) {
+                srcDir.listFiles()?.findAll { f -> f.name.endsWith('.apk') }?.each { apk ->
+                    apk.bytes // ensure readable
+                    new File(destDir, apk.name).bytes = apk.bytes
+                }
+            }
+        }
+    }
 }
