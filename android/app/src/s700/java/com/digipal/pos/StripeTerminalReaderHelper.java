@@ -5,10 +5,10 @@ import android.app.Activity;
 import androidx.annotation.NonNull;
 
 import com.stripe.stripeterminal.Terminal;
-import com.stripe.stripeterminal.external.callable.AppsOnDevicesListener;
 import com.stripe.stripeterminal.external.callable.Callback;
 import com.stripe.stripeterminal.external.callable.Cancelable;
 import com.stripe.stripeterminal.external.callable.DiscoveryListener;
+import com.stripe.stripeterminal.external.callable.HandoffReaderListener;
 import com.stripe.stripeterminal.external.callable.ReaderCallback;
 import com.stripe.stripeterminal.external.models.ConnectionConfiguration;
 import com.stripe.stripeterminal.external.models.DiscoveryConfiguration;
@@ -45,7 +45,7 @@ final class StripeTerminalReaderHelper {
         boolean simulated,
         ConnectCallback cb
     ) {
-        DiscoveryConfiguration config = new DiscoveryConfiguration.AppsOnDevicesDiscoveryConfiguration();
+        DiscoveryConfiguration config = new DiscoveryConfiguration.HandoffDiscoveryConfiguration();
         final AtomicBoolean readerPicked = new AtomicBoolean(false);
         return Terminal.getInstance().discoverReaders(
             config,
@@ -54,9 +54,9 @@ final class StripeTerminalReaderHelper {
                 public void onUpdateDiscoveredReaders(@NonNull List<Reader> readers) {
                     if (readers.isEmpty() || !readerPicked.compareAndSet(false, true)) return;
                     Reader reader = readers.get(0);
-                    ConnectionConfiguration.AppsOnDevicesConnectionConfiguration connCfg =
-                        new ConnectionConfiguration.AppsOnDevicesConnectionConfiguration(
-                            new AppsOnDevicesListener() {}
+                    ConnectionConfiguration.HandoffConnectionConfiguration connCfg =
+                        new ConnectionConfiguration.HandoffConnectionConfiguration(
+                            new HandoffReaderListener() {}
                         );
                     Terminal.getInstance().connectReader(reader, connCfg, new ReaderCallback() {
                         @Override
