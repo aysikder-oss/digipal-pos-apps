@@ -94,3 +94,8 @@ tasks.matching { it.name == 'assembleRelease' || it.name == 'assembleDebug' }.co
         }
     }
 }
+
+// Aggregate task so CI 'gradle testDebugUnitTest' runs both phone and s700 unit tests
+tasks.register('testDebugUnitTest') {
+    dependsOn 'testPhoneDebugUnitTest', 'testS700DebugUnitTest'
+}
