@@ -30,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 
 import org.json.JSONObject;
@@ -81,11 +82,13 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         rootContainer.setBackgroundColor(Color.parseColor("#0F172A"));
         setContentView(rootContainer);
 
-        if (prefs.getBoolean("configured", false)) {
-            launchConfiguredRole();
-        } else {
-            showSetupScreen();
-        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+              @Override
+              public void handleOnBackPressed() {
+                  handleSafeBackNavigation();
+              }
+          });
+          launchConfiguredRole();
     }
 
     @Override public String getRole() { return prefs.getString("role", "pos"); }
@@ -485,9 +488,30 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
             }
 
             @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                view.evaluateJavascript(PosBridge.JS_BRIDGE_SHIM, null);
-            }
+              public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                  if (request != null && request.getUrl() != null && isBlockedMarketingUrl(request.getUrl())) {
+                      view.loadUrl(getCloudTargetUrl());
+                      return true;
+                  }
+                  return false;
+              }
+
+              @Override
+              public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                  super.doUpdateVisitedHistory(view, url, isReload);
+                  if (url != null && isBlockedMarketingUrl(Uri.parse(url))) {
+                      view.loadUrl(getCloudTargetUrl());
+                  }
+              }
+
+              @Override
+              public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                  if (url != null && isBlockedMarketingUrl(Uri.parse(url))) {
+                      view.loadUrl(getCloudTargetUrl());
+                      return;
+                  }
+                  view.evaluateJavascript(PosBridge.JS_BRIDGE_SHIM, null);
+              }
 
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -518,22 +542,17 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         rootContainer.addView(webView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        View settingsDot = new View(this);
-        settingsDot.setBackgroundColor(Color.parseColor("#33FFFFFF"));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(40, 40, Gravity.TOP | Gravity.END);
-        lp.setMargins(0, 12, 12, 0);
-        settingsDot.setOnLongClickListener(v -> { showSetupScreen(); return true; });
-        rootContainer.addView(settingsDot, lp);
+        // Terminal experience (POS / Tableside / Express / KDS) is managed from the Digipal Dashboard.
 
         registerConnectivityWatcher();
         webView.loadUrl(getCloudTargetUrl());
     }
 
     private String getCloudTargetUrl() {
-        String base = prefs.getString("serverUrl", DEFAULT_SERVER_URL);
-        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        return base + "/customer";
-    }
+          String base = prefs.getString("serverUrl", DEFAULT_SERVER_URL);
+          if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+          return base + "/customer";
+      }
 
     private void switchKdsToLocalWifiFallback() {
         if (currentlyOnLocalFallback) return;
@@ -603,8 +622,33 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
         }
     }
 
-    @Override
-    protected void onPause() {
+    private boolean isBlockedMarketingUrl(Uri uri) {
+          if (uri == null) return false;
+          String host = OfflineShellCache.normalizeHost(uri.getHost());
+          if (host.isEmpty() || !host.equals(getConfiguredHost())) return false;
+          String path = uri.getPath();
+          if (path == null || path.isEmpty() || "/".equals(path)) return true;
+          return path.equals("/pricing") || path.equals("/features") || path.equals("/contact")
+              || path.equals("/demo") || path.startsWith("/blog") || path.startsWith("/industries");
+      }
+
+      private void handleSafeBackNavigation() {
+          if (webView != null && webView.canGoBack()) {
+              android.webkit.WebBackForwardList history = webView.copyBackForwardList();
+              int prevIdx = history.getCurrentIndex() - 1;
+              if (prevIdx >= 0) {
+                  String prevUrl = history.getItemAtIndex(prevIdx).getUrl();
+                  if (prevUrl != null && (prevUrl.contains("/restaurant") || prevUrl.contains("/pos"))) {
+                      webView.goBack();
+                      return;
+                  }
+              }
+          }
+          // Stay inside POS — never back out to public Digipal marketing homepage
+      }
+
+      @Override
+      protected void onPause() {
         super.onPause();
         try {
             CookieManager.getInstance().flush();
