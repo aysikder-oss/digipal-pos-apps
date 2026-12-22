@@ -50,6 +50,24 @@ function getConfiguredHost() {
   }
 }
 
+    function getCustomerStartUrl(cfg) {
+    const base = String((cfg && cfg.serverUrl) || DEFAULT_SERVER_URL).replace(/\/$/, "");
+    return `${base}/customer`;
+    }
+
+    function isBlockedMarketingUrl(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      if (OfflineShellCache.normalizeHost(u.host) !== getConfiguredHost()) return false;
+      const p = u.pathname || "/";
+      if (p === "/" || p === "") return true;
+      return p === "/pricing" || p === "/features" || p === "/contact"
+        || p === "/demo" || p.startsWith("/blog") || p.startsWith("/industries");
+    } catch {
+      return false;
+    }
+    }
+
 let offlineFastPathUntilMs = 0;
 
 /**
@@ -225,17 +243,14 @@ async function loadRolePage(cfg) {
     await startPosRelay(cfg);
   }
 
-  const base = String(cfg.serverUrl || DEFAULT_SERVER_URL).replace(/\/$/, "");
-  const targetUrl = cfg.role === "kds" ? `${base}/restaurant/kds` : `${base}/restaurant/pos`;
-  try {
-    await mainWindow.loadURL(targetUrl);
-  } catch {
-    if (cfg.role === "kds" && discoveredRelay) {
-      await mainWindow.loadURL(`http://${discoveredRelay.host}:${discoveredRelay.port}/kds`);
-    } else {
-      await mainWindow.loadFile(path.join(__dirname, "setup.html"));
+  const targetUrl = getCustomerStartUrl(cfg);
+    try {
+      await mainWindow.loadURL(targetUrl);
+    } catch {
+      if (cfg.role === "kds" && discoveredRelay) {
+        await mainWindow.loadURL(`http://${discoveredRelay.host}:${discoveredRelay.port}/kds`);
+      }
     }
-  }
 }
 
 function registerIpc() {
@@ -453,23 +468,18 @@ function registerIpc() {
 }
 
 function buildAppMenu() {
-  const menu = Menu.buildFromTemplate([
-    {
-      label: "Digipal POS",
-      submenu: [
-        {
-          label: "Device Role & Printer Settings…",
-          accelerator: "Ctrl+Shift+S",
-          click: () => { if (mainWindow) void mainWindow.loadFile(path.join(__dirname, "setup.html")); },
-        },
-        { role: "reload" },
-        { type: "separator" },
-        { role: "quit" },
-      ],
-    },
-  ]);
-  Menu.setApplicationMenu(menu);
-}
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "Digipal POS",
+        submenu: [
+          { role: "reload" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+    ]);
+    Menu.setApplicationMenu(menu);
+    }
 
 app.whenReady().then(async () => {
   store = new DiskOfflineStore(path.join(app.getPath("userData"), "offline-store"));
@@ -495,11 +505,19 @@ app.whenReady().then(async () => {
     },
   });
 
-  if (cfg.configured) {
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+      if (isBlockedMarketingUrl(url)) {
+        event.preventDefault();
+        void mainWindow.loadURL(getCustomerStartUrl(getConfig()));
+      }
+    });
+    mainWindow.webContents.on("did-navigate-in-page", (_event, url) => {
+      if (isBlockedMarketingUrl(url)) {
+        void mainWindow.loadURL(getCustomerStartUrl(getConfig()));
+      }
+    });
+
     await loadRolePage(cfg);
-  } else {
-    await mainWindow.loadFile(path.join(__dirname, "setup.html"));
-  }
 });
 
 app.on("window-all-closed", async () => {
