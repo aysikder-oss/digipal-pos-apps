@@ -532,7 +532,7 @@ public class MainActivity extends AppCompatActivity implements PosBridge.HostPro
     private String getCloudTargetUrl() {
         String base = prefs.getString("serverUrl", DEFAULT_SERVER_URL);
         if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        return "kds".equals(getRole()) ? base + "/restaurant/kds" : base + "/restaurant/pos";
+        return base + "/customer";
     }
 
     private void switchKdsToLocalWifiFallback() {
